@@ -144,7 +144,7 @@ func TestStatusReportsRegistryProjectAndRevision(t *testing.T) {
 	verifications := map[string]attestation{registryHost: fromRegistry, repositoryHost: fromRepository}
 	report := func(t *testing.T, anchors config.Model, hosts ...string) (modelVerificationStatus, string) {
 		t.Helper()
-		em := &EnclaveManager{models: &sync.Map{}, refreshInterval: renewalTestRefresh, connect: func(_ context.Context, host string, _ tinfoil.Pin) (enclaveClient, error) {
+		em := &EnclaveManager{models: &sync.Map{}, refreshInterval: renewalTestRefresh, connect: func(_ context.Context, host string, _ tinfoil.Trust) (enclaveClient, error) {
 			return &stubClient{verified: verifications[host]}, nil
 		}}
 		anchors.Hostnames = hosts

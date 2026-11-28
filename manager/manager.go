@@ -196,7 +196,7 @@ type EnclaveManager struct {
 	initConfigURL        string
 	updateConfigURL      string
 	controlPlaneURL      string
-	connect              func(ctx context.Context, host string, pin tinfoil.Pin) (enclaveClient, error)
+	connect              func(ctx context.Context, host string, trust tinfoil.Trust) (enclaveClient, error)
 	billingCollector     *billing.Collector
 	unknownModelReporter *billing.UnknownModelReporter
 	usageContextSecret   string
@@ -284,7 +284,7 @@ func (em *EnclaveManager) addEnclave(modelName, host string) (err error) {
 		// The pinned workload and signed collateral freshness define accepted releases.
 		// Model tag, revision and measurement fields below report verified state; they are not trust anchors.
 		if enclave == nil {
-			if client, err = em.connect(ctx, host, tinfoil.Pin{Repo: model.Repo, Project: model.Project}); err == nil {
+			if client, err = em.connect(ctx, host, trustOf(model.Repo, model.Project)); err == nil {
 				verified = client.current()
 			}
 		} else {

@@ -27,8 +27,8 @@ func reservationOverloadManager(t *testing.T, sharedPolicy *config.OverloadConfi
 	hosts := []string{"reserved.example", "shared.example"}
 	em := &EnclaveManager{
 		models: &sync.Map{}, refreshInterval: renewalTestRefresh,
-		connect: func(_ context.Context, host string, pin tinfoil.Pin) (enclaveClient, error) {
-			if !slices.Contains(hosts, host) || pin != (tinfoil.Pin{Repo: renewalTestRepo}) {
+		connect: func(_ context.Context, host string, pin tinfoil.Trust) (enclaveClient, error) {
+			if !slices.Contains(hosts, host) || pin != (tinfoil.RepoPin{Repo: renewalTestRepo}) {
 				t.Errorf("unexpected verification target: %s %+v", host, pin)
 			}
 			return &stubClient{verified: *testAttestation(time.Now().Add(2*attestationRenewalWindow), time.Now(), "v1.0.0")}, nil
