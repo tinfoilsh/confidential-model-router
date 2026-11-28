@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -71,6 +72,20 @@ func trustOf(repo, project string) tinfoil.Trust {
 	return nil
 }
 
+// discardOnAttestationError ends the remembered verification at now when a
+// later attempt failed attestation: the SDK sends nothing under a
+// verification it discarded, so the enclave is not routable until it
+// verifies again. Other failures leave it as it is.
+func discardOnAttestationError(verified *atomic.Pointer[attestation], err error, now time.Time) {
+	last := verified.Load()
+	if last == nil || !errors.Is(err, tinfoil.ErrAttestation) {
+		return
+	}
+	discarded := *last
+	discarded.expiresAt = now
+	verified.Store(&discarded)
+}
+
 // connectEnclave verifies host under trust before it returns.
 func connectEnclave(ctx context.Context, host string, trust tinfoil.Trust) (enclaveClient, error) {
 	verified := new(atomic.Pointer[attestation])
@@ -79,7 +94,9 @@ func connectEnclave(ctx context.Context, host string, trust tinfoil.Trust) (encl
 			if err == nil {
 				current := attestationOf(report)
 				verified.Store(&current)
+				return
 			}
+			discardOnAttestationError(verified, err, time.Now())
 		},
 	})
 	if err != nil {

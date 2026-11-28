@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -279,6 +280,24 @@ func TestAttestationRenewalFailurePreservesEvidence(t *testing.T) {
 	}
 	if attempt := model.configuredHosts[renewalTestHost]; attempt.lastError != verificationVerify || attempt.failures != 1 {
 		t.Fatalf("verification failure recorded as %+v", attempt)
+	}
+}
+
+func TestAttestationFailureEndsTheRememberedVerification(t *testing.T) {
+	now := time.Now()
+	remembered := testAttestation(now.Add(2*attestationRenewalWindow), now, "v1.0.0")
+	var verified atomic.Pointer[attestation]
+	verified.Store(remembered)
+
+	discardOnAttestationError(&verified, fmt.Errorf("%w: collateral unavailable", tinfoil.ErrNetwork), now)
+	if kept := verified.Load(); *kept != *remembered {
+		t.Fatalf("an outage changed the remembered verification: %+v", kept)
+	}
+
+	discardOnAttestationError(&verified, fmt.Errorf("%w: measurement mismatch", tinfoil.ErrAttestation), now)
+	discarded := verified.Load()
+	if now.Before(discarded.expiresAt) || !discarded.refreshDue(now, renewalTestRefresh) || discarded.codeTag != remembered.codeTag {
+		t.Fatalf("a failed attestation left the verification in use: %+v", discarded)
 	}
 }
 
