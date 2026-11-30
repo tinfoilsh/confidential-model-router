@@ -37,7 +37,8 @@ const (
 	// UsageMetricsResponseHeader is the response header (or trailer) containing usage metrics
 	UsageMetricsResponseHeader = "X-Tinfoil-Usage-Metrics"
 	// ModelRequestHeader optionally names the model the client intends to
-	// call; when set it must match the model field in the request body.
+	// call; when set it must match the model field in the request body. The
+	// router sets it to the resolved model on every request it forwards.
 	ModelRequestHeader = "X-Tinfoil-Model"
 	// MaxOutputTokensRequestHeader optionally sets the output-token limit on
 	// generation endpoints, replacing any limit in the request body.
@@ -45,6 +46,10 @@ const (
 	// CompletionCountRequestHeader optionally sets the chat completion count,
 	// replacing n in the request body.
 	CompletionCountRequestHeader = "X-Tinfoil-Completion-Count"
+	// PriorityRequestHeader carries the queue priority the router assigns to
+	// a request, for model servers that read it from a header. A caller's own
+	// value is removed.
+	PriorityRequestHeader = "X-Tinfoil-Priority"
 	// maxUsageMetricsBodyBytes caps buffering for non-streaming usage extraction.
 	maxUsageMetricsBodyBytes = int64(10 << 20)
 	// websearchModel is charged per-request in addition to per-token.
