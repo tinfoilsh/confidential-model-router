@@ -869,6 +869,8 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					return
 				}
 				admission.applyPriority(r.Header, body, r.URL.Path, modelName)
+				// The tool loop copies these headers for its own model requests.
+				r.Header.Set(manager.ModelRequestHeader, modelName)
 
 				if r.URL.Path == "/v1/responses" || r.URL.Path == "/v1/chat/completions" {
 					switch r.URL.Path {

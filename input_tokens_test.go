@@ -22,6 +22,9 @@ func TestHandleInputTokensChatRequest(t *testing.T) {
 		dispatchedModel = modelName
 		dispatchedPath = path
 		dispatchedAuthorization = headers.Get("Authorization")
+		if named := headers.Values(manager.ModelRequestHeader); len(named) != 1 || named[0] != modelName {
+			t.Errorf("model header %q for model %q", named, modelName)
+		}
 		if err := json.Unmarshal(body, &dispatchedBody); err != nil {
 			t.Fatal(err)
 		}

@@ -119,6 +119,7 @@ func handleInputTokens(
 	headers := make(http.Header)
 	headers.Set("Authorization", "Bearer "+apiKey)
 	headers.Set("Content-Type", "application/json")
+	headers.Set(manager.ModelRequestHeader, modelName)
 	resp, err := dispatch(r.Context(), modelName, tokenizePath, tokenizeBytes, headers)
 	if err != nil {
 		var lookupErr *routeContextError
