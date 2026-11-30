@@ -2,7 +2,9 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/tinfoilsh/tinfoil-go"
@@ -50,15 +52,57 @@ func (a attestation) refreshDue(now time.Time, refreshInterval time.Duration) bo
 
 type sdkClient struct {
 	*tinfoil.EnclaveHTTPClient
+	// verified is the last successful verification, which the client itself
+	// no longer reports once it has expired.
+	verified *atomic.Pointer[attestation]
 }
 
-// connectEnclave verifies host against pin before it returns.
-func connectEnclave(ctx context.Context, host string, pin tinfoil.Pin) (enclaveClient, error) {
-	client, err := tinfoil.NewEnclaveHTTPClient(ctx, host, pin, nil)
+// trustOf returns the trust for a model's anchors: an enclave launched from
+// either one is accepted when both are set. The SDK refuses the nil trust of
+// a model that names neither.
+func trustOf(repo, project string) tinfoil.Trust {
+	switch {
+	case repo != "" && project != "":
+		return tinfoil.EitherPin{Repo: repo, Project: project}
+	case repo != "":
+		return tinfoil.RepoPin{Repo: repo}
+	case project != "":
+		return tinfoil.ProjectPin{Project: project}
+	}
+	return nil
+}
+
+// discardOnAttestationError ends the remembered verification at now when a
+// later attempt failed attestation: the SDK sends nothing under a
+// verification it discarded, so the enclave is not routable until it
+// verifies again. Other failures leave it as it is.
+func discardOnAttestationError(verified *atomic.Pointer[attestation], err error, now time.Time) {
+	last := verified.Load()
+	if last == nil || !errors.Is(err, tinfoil.ErrAttestation) {
+		return
+	}
+	discarded := *last
+	discarded.expiresAt = now
+	verified.Store(&discarded)
+}
+
+// connectEnclave verifies host under trust before it returns.
+func connectEnclave(ctx context.Context, host string, trust tinfoil.Trust) (enclaveClient, error) {
+	verified := new(atomic.Pointer[attestation])
+	client, err := tinfoil.NewEnclaveHTTPClient(ctx, host, trust, &tinfoil.EnclaveOptions{
+		OnVerificationAttempt: func(_ string, report *verify.VerificationReport, err error) {
+			if err == nil {
+				current := attestationOf(report)
+				verified.Store(&current)
+				return
+			}
+			discardOnAttestationError(verified, err, time.Now())
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
-	return sdkClient{client}, nil
+	return sdkClient{client, verified}, nil
 }
 
 func (c sdkClient) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -66,7 +110,10 @@ func (c sdkClient) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (c sdkClient) current() attestation {
-	return attestationOf(c.Current())
+	if verified := c.verified.Load(); verified != nil {
+		return *verified
+	}
+	return attestation{}
 }
 
 func (c sdkClient) reverify(ctx context.Context) (attestation, error) {
@@ -83,7 +130,8 @@ const (
 	tdxPredicate    = "https://tinfoil.sh/predicate/tdx-guest/v2"
 )
 
-func attestationOf(v *verify.Verification) attestation {
+func attestationOf(report *verify.VerificationReport) attestation {
+	v := report.VerifiedFacts
 	tlsKeyFP, _ := v.TLSPublicKeyFP()
 	hpkeKey, _ := v.HPKEPublicKey()
 	registryConfig, _ := v.Config()
@@ -95,7 +143,7 @@ func attestationOf(v *verify.Verification) attestation {
 		predicate = tdxPredicate
 	}
 	return attestation{
-		verifiedAt:      v.Metadata().VerifiedAt,
+		verifiedAt:      report.Metadata.VerifiedAt,
 		expiresAt:       v.FreshnessExpiresAt(),
 		codeTag:         v.CodeTag(),
 		configRevision:  revisionOf(registryConfig),

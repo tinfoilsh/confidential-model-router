@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,7 +81,7 @@ func renewalManager(t *testing.T, client *stubClient) (*EnclaveManager, *Model, 
 		expectedHosts:   1,
 		configuredHosts: map[string]verificationAttempt{renewalTestHost: {}},
 	}
-	em := &EnclaveManager{models: &sync.Map{}, refreshInterval: renewalTestRefresh, connect: func(context.Context, string, tinfoil.Pin) (enclaveClient, error) {
+	em := &EnclaveManager{models: &sync.Map{}, refreshInterval: renewalTestRefresh, connect: func(context.Context, string, tinfoil.Trust) (enclaveClient, error) {
 		t.Error("a host that is already served was connected again")
 		return nil, errors.New("unexpected connection")
 	}}
@@ -121,7 +123,7 @@ func TestConfigRevisionComesFromTheVerifiedConfig(t *testing.T) {
 	if got := revisionOf(verify.ConfigVerification{Name: "/" + renewalTestProject + "/" + revision}); got != revision {
 		t.Errorf("config revision = %q, want %q", got, revision)
 	}
-	if got := attestationOf(&verify.Verification{}).configRevision; got != "" {
+	if got := attestationOf(&verify.VerificationReport{VerifiedFacts: &verify.VerifiedFacts{}}).configRevision; got != "" {
 		t.Errorf("a verification without a config has revision %q", got)
 	}
 }
@@ -132,8 +134,8 @@ func TestAddEnclaveConnectsAHostOnce(t *testing.T) {
 	client := &stubClient{verified: attestation{expiresAt: now.Add(2 * attestationRenewalWindow), verifiedAt: now, codeTag: "v1.0.0", codeMeasurement: launch, tlsKeyFP: "tls-key"}}
 	connections := 0
 	model := &Model{Repo: renewalTestRepo, Enclaves: map[string]*Enclave{}, configuredHosts: map[string]verificationAttempt{renewalTestHost: {}}}
-	em := &EnclaveManager{models: &sync.Map{}, refreshInterval: renewalTestRefresh, connect: func(_ context.Context, host string, pin tinfoil.Pin) (enclaveClient, error) {
-		if host != renewalTestHost || pin != (tinfoil.Pin{Repo: renewalTestRepo}) {
+	em := &EnclaveManager{models: &sync.Map{}, refreshInterval: renewalTestRefresh, connect: func(_ context.Context, host string, pin tinfoil.Trust) (enclaveClient, error) {
+		if host != renewalTestHost || pin != (tinfoil.RepoPin{Repo: renewalTestRepo}) {
 			t.Errorf("incorrect verification target: host=%q pin=%+v", host, pin)
 		}
 		connections++
@@ -156,18 +158,18 @@ func TestAddEnclaveConnectsAHostOnce(t *testing.T) {
 	}
 }
 
-// The pin carries the model's trust anchors as configured: an anchor that is
-// not set stays empty, and a version pin reaches the verifier unchanged.
+// The pin names the model's trust anchors as configured: only those that are
+// set, and a version pin reaches the verifier unchanged.
 func TestEnclavesAreVerifiedAgainstTheConfiguredTrustAnchors(t *testing.T) {
 	const pinnedProject = renewalTestProject + "@v3"
 	for _, tc := range []struct {
 		name, anchors string
-		want          tinfoil.Pin
+		want          tinfoil.Trust
 	}{
-		{"repository only", "repo: " + renewalTestRepo, tinfoil.Pin{Repo: renewalTestRepo}},
-		{"project only", "project: " + renewalTestProject, tinfoil.Pin{Project: renewalTestProject}},
-		{"both", "repo: " + renewalTestRepo + "\n    project: " + renewalTestProject, tinfoil.Pin{Repo: renewalTestRepo, Project: renewalTestProject}},
-		{"project revision", "project: " + pinnedProject, tinfoil.Pin{Project: pinnedProject}},
+		{"repository only", "repo: " + renewalTestRepo, tinfoil.RepoPin{Repo: renewalTestRepo}},
+		{"project only", "project: " + renewalTestProject, tinfoil.ProjectPin{Project: renewalTestProject}},
+		{"both", "repo: " + renewalTestRepo + "\n    project: " + renewalTestProject, tinfoil.EitherPin{Repo: renewalTestRepo, Project: renewalTestProject}},
+		{"project revision", "project: " + pinnedProject, tinfoil.ProjectPin{Project: pinnedProject}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := config.FromBytes([]byte(fmt.Sprintf("models:\n  %s:\n    %s\n    enclaves: [%s]\n", renewalTestModel, tc.anchors, renewalTestHost)))
@@ -175,8 +177,8 @@ func TestEnclavesAreVerifiedAgainstTheConfiguredTrustAnchors(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Now()
-			var pins []tinfoil.Pin
-			em := &EnclaveManager{models: &sync.Map{}, refreshInterval: renewalTestRefresh, connect: func(_ context.Context, _ string, pin tinfoil.Pin) (enclaveClient, error) {
+			var pins []tinfoil.Trust
+			em := &EnclaveManager{models: &sync.Map{}, refreshInterval: renewalTestRefresh, connect: func(_ context.Context, _ string, pin tinfoil.Trust) (enclaveClient, error) {
 				pins = append(pins, pin)
 				return &stubClient{verified: *testAttestation(now.Add(2*attestationRenewalWindow), now, "v1.0.0")}, nil
 			}}
@@ -186,7 +188,7 @@ func TestEnclavesAreVerifiedAgainstTheConfiguredTrustAnchors(t *testing.T) {
 			}
 			model, _ := em.GetModel(renewalTestModel)
 			t.Cleanup(model.Enclaves[renewalTestHost].shutdown)
-			if len(pins) != 1 || pins[0] != tc.want {
+			if len(pins) != 1 || !reflect.DeepEqual(pins[0], tc.want) {
 				t.Fatalf("verified against %+v, want %+v", pins, tc.want)
 			}
 		})
@@ -199,7 +201,7 @@ func TestAddEnclaveNetworkIODoesNotHoldModelLock(t *testing.T) {
 	started, blocked := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(blocked) })
 	model := &Model{Repo: renewalTestRepo, Enclaves: map[string]*Enclave{}, configuredHosts: map[string]verificationAttempt{renewalTestHost: {}}}
-	em := &EnclaveManager{models: &sync.Map{}, connect: func(context.Context, string, tinfoil.Pin) (enclaveClient, error) {
+	em := &EnclaveManager{models: &sync.Map{}, connect: func(context.Context, string, tinfoil.Trust) (enclaveClient, error) {
 		close(started)
 		<-blocked
 		return nil, errors.New("attestation unavailable")
@@ -278,6 +280,24 @@ func TestAttestationRenewalFailurePreservesEvidence(t *testing.T) {
 	}
 	if attempt := model.configuredHosts[renewalTestHost]; attempt.lastError != verificationVerify || attempt.failures != 1 {
 		t.Fatalf("verification failure recorded as %+v", attempt)
+	}
+}
+
+func TestAttestationFailureEndsTheRememberedVerification(t *testing.T) {
+	now := time.Now()
+	remembered := testAttestation(now.Add(2*attestationRenewalWindow), now, "v1.0.0")
+	var verified atomic.Pointer[attestation]
+	verified.Store(remembered)
+
+	discardOnAttestationError(&verified, fmt.Errorf("%w: collateral unavailable", tinfoil.ErrNetwork), now)
+	if kept := verified.Load(); *kept != *remembered {
+		t.Fatalf("an outage changed the remembered verification: %+v", kept)
+	}
+
+	discardOnAttestationError(&verified, fmt.Errorf("%w: measurement mismatch", tinfoil.ErrAttestation), now)
+	discarded := verified.Load()
+	if now.Before(discarded.expiresAt) || !discarded.refreshDue(now, renewalTestRefresh) || discarded.codeTag != remembered.codeTag {
+		t.Fatalf("a failed attestation left the verification in use: %+v", discarded)
 	}
 }
 
@@ -377,8 +397,8 @@ func TestRuntimeConfigCannotChangeTheProject(t *testing.T) {
 			verified := *testAttestation(now.Add(2*attestationRenewalWindow), now, "v1.0.0")
 			em, model, _ := renewalManager(t, &stubClient{verified: verified})
 			model.Project = tc.pinned
-			var pins []tinfoil.Pin
-			em.connect = func(_ context.Context, _ string, pin tinfoil.Pin) (enclaveClient, error) {
+			var pins []tinfoil.Trust
+			em.connect = func(_ context.Context, _ string, pin tinfoil.Trust) (enclaveClient, error) {
 				pins = append(pins, pin)
 				return &stubClient{verified: verified}, nil
 			}
@@ -402,7 +422,7 @@ func TestRuntimeConfigCannotChangeTheProject(t *testing.T) {
 				}
 				return
 			}
-			want := tinfoil.Pin{Repo: renewalTestRepo, Project: tc.pinned}
+			want := tinfoil.EitherPin{Repo: renewalTestRepo, Project: tc.pinned}
 			if len(pins) != 1 || pins[0] != want || model.Enclaves[addedHost] == nil {
 				t.Fatalf("added host verified against %+v, want %+v", pins, want)
 			}
