@@ -37,7 +37,8 @@ const (
 	// UsageMetricsResponseHeader is the response header (or trailer) containing usage metrics
 	UsageMetricsResponseHeader = "X-Tinfoil-Usage-Metrics"
 	// ModelRequestHeader optionally names the model the client intends to
-	// call; when set it must match the model field in the request body.
+	// call; when set it must match the model field in the request body. The
+	// router sets it to the resolved model on every request it forwards.
 	ModelRequestHeader = "X-Tinfoil-Model"
 	// MaxOutputTokensRequestHeader optionally sets the output-token limit on
 	// generation endpoints, replacing any limit in the request body.

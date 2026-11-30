@@ -405,6 +405,9 @@ func TestAdmissionHandlerEntryPoints(t *testing.T) {
 					if forwarded.header.Get("Authorization") != "Bearer tk_test" {
 						t.Fatal("original auth lost")
 					}
+					if got := forwarded.header.Values(manager.ModelRequestHeader); len(got) != 1 || got[0] != tc.model {
+						t.Fatalf("model header=%q, want %q", got, tc.model)
+					}
 					if (tc.upgrade || tc.raw) && len(forwarded.header.Values(manager.PriorityRequestHeader)) != 0 {
 						t.Fatalf("the caller's priority header was forwarded: %v", forwarded.header)
 					}

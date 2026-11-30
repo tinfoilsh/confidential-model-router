@@ -1109,6 +1109,9 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		usageCtx, promptUsage := manager.WithPromptUsage(manager.WithTokenMetricLabels(r.Context(), poolLabel, priorityClass(hasConfiguredPriority)))
 		r = r.WithContext(usageCtx)
 
+		// Name the resolved model for model servers that pick by header.
+		r.Header.Set(manager.ModelRequestHeader, modelName)
+
 		var lw *latencyWriter
 		serve := func(w http.ResponseWriter) {
 			enclave.ServeHTTPWithFailover(w, r, func(replay *http.Request) *manager.Enclave {
