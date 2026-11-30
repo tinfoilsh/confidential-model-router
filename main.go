@@ -534,6 +534,9 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			return
 		}
 
+		// Only the router assigns a priority; drop the caller's own header.
+		r.Header.Del(manager.PriorityRequestHeader)
+
 		var modelName string
 		var err error
 		var speechBody map[string]any
@@ -865,7 +868,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				if !admit() {
 					return
 				}
-				admission.applyPriority(body, r.URL.Path, modelName)
+				admission.applyPriority(r.Header, body, r.URL.Path, modelName)
 
 				if r.URL.Path == "/v1/responses" || r.URL.Path == "/v1/chat/completions" {
 					switch r.URL.Path {
@@ -987,7 +990,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			if speechBody != nil {
 				// Speech does not support cache salting.
 				applyCacheSalt(speechBody, r.URL.Path, apiKey, false)
-				admission.applyPriority(speechBody, r.URL.Path, modelName)
+				admission.applyPriority(r.Header, speechBody, r.URL.Path, modelName)
 				if err := replaceJSONBody(r, speechBody); err != nil {
 					writeError(w, &manager.ErrServer)
 					return

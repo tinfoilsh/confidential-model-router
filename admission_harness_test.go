@@ -364,6 +364,7 @@ func TestAdmissionHandlerEntryPoints(t *testing.T) {
 					beforeCP, beforeBackend := cpCalls.Load(), backendCalls.Load()
 					r := admissionRequest(tc.path, tc.body, "tk_test")
 					r.Header.Set("X-Tinfoil-Root-Request-Id", "client-chosen-id")
+					r.Header.Set(manager.PriorityRequestHeader, "-99")
 					if tc.contentType != "" {
 						r.Header.Set("Content-Type", tc.contentType)
 					}
@@ -404,6 +405,9 @@ func TestAdmissionHandlerEntryPoints(t *testing.T) {
 					if forwarded.header.Get("Authorization") != "Bearer tk_test" {
 						t.Fatal("original auth lost")
 					}
+					if (tc.upgrade || tc.raw) && len(forwarded.header.Values(manager.PriorityRequestHeader)) != 0 {
+						t.Fatalf("the caller's priority header was forwarded: %v", forwarded.header)
+					}
 					if tc.upgrade {
 						if forwarded.header.Get("Upgrade") != "websocket" || forwarded.header.Get("Sec-WebSocket-Protocol") != "realtime" {
 							t.Fatalf("upgrade headers: %v", forwarded.header)
@@ -435,6 +439,9 @@ func TestAdmissionHandlerEntryPoints(t *testing.T) {
 					}
 					if string(body["priority"]) != priority {
 						t.Fatalf("priority=%s, want %q", body["priority"], priority)
+					}
+					if got := strings.Join(forwarded.header.Values(manager.PriorityRequestHeader), ","); got != priority {
+						t.Fatalf("priority header=%q, want %q", got, priority)
 					}
 					if forwarded.contentLength != int64(len(forwarded.body)) {
 						t.Fatal("wrong rewritten content length")

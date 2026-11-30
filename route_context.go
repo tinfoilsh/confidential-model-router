@@ -382,21 +382,29 @@ var priorityPaths = map[string]bool{
 	"/v1/responses":        true,
 }
 
-// applyPriority owns the body's vLLM priority field on endpoints whose schema
-// accepts it: client-supplied values are always stripped, then the configured
-// organization priority or a demotion is injected. A configured priority wins
-// over demotion because the organization asked to skip the queue; hard limits
-// still reject before this point.
-func (r routeContext) applyPriority(body map[string]any, path, model string) {
+// applyPriority owns the request's priority on endpoints whose schema accepts
+// a vLLM priority field: client-supplied values are always stripped, then the
+// configured organization priority or a demotion is injected. A configured
+// priority wins over demotion because the organization asked to skip the
+// queue; hard limits still reject before this point. The priority is written
+// to the body and to the X-Tinfoil-Priority header: a model server reads one
+// or the other.
+func (r routeContext) applyPriority(header http.Header, body map[string]any, path, model string) {
+	header.Del(manager.PriorityRequestHeader)
 	delete(body, "priority")
 	if !priorityPaths[path] || body == nil {
 		return
 	}
+	priority := 0
 	if r.Priority != nil {
-		body["priority"] = *r.Priority
+		priority = *r.Priority
 		manager.PriorityAssignmentsTotal.WithLabelValues(model).Inc()
 	} else if r.RateLimit != nil && r.RateLimit.Decision == decisionDemote {
-		body["priority"] = demotedPriority
+		priority = demotedPriority
 		manager.RateLimitDemotionsTotal.WithLabelValues(model).Inc()
+	} else {
+		return
 	}
+	body["priority"] = priority
+	header.Set(manager.PriorityRequestHeader, strconv.Itoa(priority))
 }

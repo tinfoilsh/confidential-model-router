@@ -501,16 +501,22 @@ func TestApplyPriorityPaths(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			body := map[string]any{"model": "m", "priority": float64(9)} // client value must always be stripped
-			tc.ctx.applyPriority(body, tc.path, "m")
+			header := http.Header{}
+			header.Set(manager.PriorityRequestHeader, "9")
+			tc.ctx.applyPriority(header, body, tc.path, "m")
 			got, ok := body["priority"]
+			sent := header.Values(manager.PriorityRequestHeader)
 			if tc.want == nil {
-				if ok {
-					t.Fatalf("priority injected on %s: %v", tc.path, got)
+				if ok || len(sent) != 0 {
+					t.Fatalf("priority injected on %s: body %v, header %v", tc.path, got, sent)
 				}
 				return
 			}
 			if !ok || got != tc.want {
 				t.Fatalf("priority on %s = %v (present %v), want %v", tc.path, got, ok, tc.want)
+			}
+			if len(sent) != 1 || sent[0] != fmt.Sprint(tc.want) {
+				t.Fatalf("priority header on %s = %v, want %v", tc.path, sent, tc.want)
 			}
 		})
 	}

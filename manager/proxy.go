@@ -45,6 +45,10 @@ const (
 	// CompletionCountRequestHeader optionally sets the chat completion count,
 	// replacing n in the request body.
 	CompletionCountRequestHeader = "X-Tinfoil-Completion-Count"
+	// PriorityRequestHeader carries the queue priority the router assigns to
+	// a request, for model servers that read it from a header. A caller's own
+	// value is removed.
+	PriorityRequestHeader = "X-Tinfoil-Priority"
 	// maxUsageMetricsBodyBytes caps buffering for non-streaming usage extraction.
 	maxUsageMetricsBodyBytes = int64(10 << 20)
 	// websearchModel is charged per-request in addition to per-token.
