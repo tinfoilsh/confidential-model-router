@@ -49,10 +49,6 @@ models:
     repo: tinfoilsh/confidential-small-models
     project: tinfoil-inference/small-models
 
-  qwen3-tts-base:
-    repo: tinfoilsh/confidential-small-models
-    project: tinfoil-inference/small-models
-
   deepseek-v4-1-flash:
     repo: tinfoilsh/confidential-deepseek-v4-1-flash
     project: tinfoil-inference/deepseek-v4-1-flash
