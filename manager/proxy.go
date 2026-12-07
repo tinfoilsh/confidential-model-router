@@ -476,32 +476,34 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 				return err
 			}
 			if int64(len(bodyBytes)) > maxUsageMetricsBodyBytes {
+				// Too large to hold for the usage header. The usage is still
+				// read from the body below, so the request is billed.
 				log.WithField("max_bytes", maxUsageMetricsBodyBytes).
-					Warn("Usage metrics extraction skipped: response body exceeds limit")
+					Warn("Usage metrics header skipped: response body exceeds limit")
 				resp.Body = withPrefixedBody(bodyBytes, resp.Body)
+			} else {
+				resp.Body.Close()
+
+				// Extract usage from JSON
+				var jsonResp struct {
+					Usage *tokencount.Usage `json:"usage"`
+				}
+				if err := json.Unmarshal(bodyBytes, &jsonResp); err == nil && jsonResp.Usage != nil {
+					jsonResp.Usage.Normalize()
+					// Call usage handler for billing
+					usageHandler(jsonResp.Usage)
+
+					// Set usage header directly on response
+					resp.Header.Set(UsageMetricsResponseHeader, FormatUsage(jsonResp.Usage, modelName, responsePricing, nil))
+				} else if billingCollector != nil && apiKey != "" {
+					emitZeroTokenEvent()
+				}
+
+				// Update Content-Length and restore body
+				resp.Header.Set("Content-Length", strconv.Itoa(len(bodyBytes)))
+				resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 				return nil
 			}
-			resp.Body.Close()
-
-			// Extract usage from JSON
-			var jsonResp struct {
-				Usage *tokencount.Usage `json:"usage"`
-			}
-			if err := json.Unmarshal(bodyBytes, &jsonResp); err == nil && jsonResp.Usage != nil {
-				jsonResp.Usage.Normalize()
-				// Call usage handler for billing
-				usageHandler(jsonResp.Usage)
-
-				// Set usage header directly on response
-				resp.Header.Set(UsageMetricsResponseHeader, FormatUsage(jsonResp.Usage, modelName, responsePricing, nil))
-			} else if billingCollector != nil && apiKey != "" {
-				emitZeroTokenEvent()
-			}
-
-			// Update Content-Length and restore body
-			resp.Header.Set("Content-Length", strconv.Itoa(len(bodyBytes)))
-			resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-			return nil
 		}
 
 		// For streaming responses, use the standard token extraction with handler
