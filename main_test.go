@@ -1032,6 +1032,29 @@ func TestFilterModelsToServedRejectsMalformed(t *testing.T) {
 	}
 }
 
+func TestEmbeddedEmbeddingTrustAnchors(t *testing.T) {
+	const repo = "tinfoilsh/confidential-small-models"
+	const project = "tinfoil-inference/small-models"
+	cfg, err := config.FromBytes(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"nomic-embed-text", "qwen3-embedding-0-6b"} {
+		t.Run(name, func(t *testing.T) {
+			model, ok := cfg.Models[name]
+			if !ok {
+				t.Fatal("model missing from embedded config")
+			}
+			if model.Repo != repo || model.Project != project {
+				t.Fatalf("trust anchors = (%q, %q), want (%q, %q)", model.Repo, model.Project, repo, project)
+			}
+			if len(model.Hostnames) != 0 {
+				t.Fatal("live enclaves must not be included in the trust-anchor config")
+			}
+		})
+	}
+}
+
 // A release starts from the embedded config, and does not start if a model in
 // it names no trust anchor.
 func TestEmbeddedConfigNamesATrustAnchorForEveryModel(t *testing.T) {

@@ -6,6 +6,10 @@ models:
     repo: tinfoilsh/confidential-small-models
     project: tinfoil-inference/small-models
 
+  qwen3-embedding-0-6b:
+    repo: tinfoilsh/confidential-small-models
+    project: tinfoil-inference/small-models
+
   doc-upload:
     repo: tinfoilsh/confidential-doc-upload
 
