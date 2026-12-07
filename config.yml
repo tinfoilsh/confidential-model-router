@@ -21,6 +21,9 @@ models:
     repo: tinfoilsh/confidential-small-models
     project: tinfoil-inference/small-models
 
+  nemotron-3-diarization:
+    project: tinfoil-inference/small-models
+
   voxtral-tts:
     repo: tinfoilsh/confidential-small-models
     project: tinfoil-inference/small-models
