@@ -1039,7 +1039,7 @@ func TestEmbeddedEmbeddingTrustAnchors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"nomic-embed-text", "qwen3-embedding-0-6b"} {
+	for _, name := range []string{"nomic-embed-text", "qwen-embed-text"} {
 		t.Run(name, func(t *testing.T) {
 			model, ok := cfg.Models[name]
 			if !ok {
