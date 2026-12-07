@@ -53,7 +53,7 @@ func (h *admissionHarness) warm(apiKey, model string) {
 
 func newAdmissionHarness(t *testing.T, cp, backend http.Handler, org string, overloaded bool) (*manager.EnclaveManager, *admissionHarness) {
 	t.Helper()
-	models := []string{admissionTestModel, "nomic-embed-text", "qwen3-tts", "qwen3-tts-base", "voxtral-small-24b", "voxtral-mini-4b-realtime", "doc-upload", "websearch"}
+	models := []string{admissionTestModel, "nomic-embed-text", "qwen3-tts", "qwen3-tts-base", "voxtral-small-24b", "voxtral-mini-4b-realtime", "nemotron-3-diarization", "doc-upload", "websearch"}
 	var cfg strings.Builder
 	cfg.WriteString("models:\n")
 	for _, name := range models {
@@ -321,6 +321,8 @@ func TestAdmissionHandlerEntryPoints(t *testing.T) {
 		{name: "file convert", path: "/v1/convert/file", body: "\x00\xfffile", model: "doc-upload", contentType: "application/octet-stream", raw: true},
 		{name: "realtime", path: "/v1/realtime?model=gpt-oss-120b", model: admissionTestModel, upgrade: true},
 		{name: "realtime default", path: "/v1/realtime?intent=transcription", model: "voxtral-mini-4b-realtime", upgrade: true},
+		{name: "diarization", path: "/v1/audio/diarization?model=gpt-oss-120b", model: admissionTestModel, upgrade: true},
+		{name: "diarization default", path: "/v1/audio/diarization", model: "nemotron-3-diarization", upgrade: true},
 	}
 	// Quota decisions and the configured priority are independent grants.
 	for _, grant := range []struct{ decision, priority string }{

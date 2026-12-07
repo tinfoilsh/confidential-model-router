@@ -291,6 +291,13 @@ func filterModelsToServed(body []byte, served map[string]*manager.Model) ([]byte
 	return out, nil
 }
 
+const (
+	// diarizationPath is the WebSocket route of a speaker diarization session.
+	diarizationPath = "/v1/audio/diarization"
+	// diarizationModel serves a diarization session that names no model.
+	diarizationModel = "nemotron-3-diarization"
+)
+
 func isWebSocketUpgrade(r *http.Request) bool {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return false
@@ -640,9 +647,13 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			return
 		}
 
-		// WebSocket upgrade on /v1/realtime: extract model from ?model= query parameter, skip body parsing
-		if isWebSocketUpgrade(r) && r.URL.Path == "/v1/realtime" {
+		// WebSocket upgrade on /v1/realtime or /v1/audio/diarization: extract model from ?model= query parameter, skip body parsing
+		if isWebSocketUpgrade(r) && (r.URL.Path == "/v1/realtime" || r.URL.Path == diarizationPath) {
 			modelName = r.URL.Query().Get("model")
+			if modelName == "" && r.URL.Path == diarizationPath {
+				// A diarization session has no event that names a model.
+				modelName = diarizationModel
+			}
 			if modelName == "" && r.URL.Query().Get("intent") == "transcription" {
 				// OpenAI Realtime transcription clients connect with
 				// ?intent=transcription and select the model in session.update,
