@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tinfoilsh/confidential-model-router/billing"
 )
@@ -167,7 +168,11 @@ func TestProxyBillsStreamAbandonedByClient(t *testing.T) {
 		t.Fatalf("first stream line = %q, %v; want %q", line, err, transcript)
 	}
 	leave()
-	<-served
+	select {
+	case <-served:
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy did not finish after the client left")
+	}
 
 	events := reported()
 	if len(events) != 1 {
