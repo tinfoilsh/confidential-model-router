@@ -168,6 +168,10 @@ type StreamingTokenExtractor struct {
 	usageHandler         func(*Usage) // Callback for when usage is extracted
 	clientRequestedUsage bool         // Whether client explicitly requested usage stats
 	withoutUsageHandler  func()       // Callback for a stream that ends without usage
+	// With continuous usage stats the engine counts each choice on its own
+	// chunks and sums the choices only on its final usage chunk.
+	choiceCompletionTokens map[int]int
+	totalUsageSeen         bool
 }
 
 // NewStreamingTokenExtractor creates a new streaming token extractor that intercepts SSE chunks
@@ -273,6 +277,7 @@ func (s *StreamingTokenExtractor) processStream() {
 							if usage.PromptTokensDetails != nil {
 								s.usage.PromptTokensDetails = usage.PromptTokensDetails
 							}
+							s.recordChoiceUsage(chunk, usage.CompletionTokens)
 						}
 
 						// Check if this is a usage-only chunk that should be filtered
@@ -309,6 +314,18 @@ func (s *StreamingTokenExtractor) processStream() {
 		}
 	}
 
+	// A multi-choice stream that ended before the engine's final usage chunk
+	// has only seen per-choice counts, so its usage is their sum rather than
+	// the count of whichever choice was streamed last.
+	if !s.totalUsageSeen && len(s.choiceCompletionTokens) > 1 {
+		completionTokens := 0
+		for _, tokens := range s.choiceCompletionTokens {
+			completionTokens += tokens
+		}
+		s.usage.CompletionTokens = completionTokens
+		s.usage.TotalTokens = s.usage.PromptTokens + completionTokens
+	}
+
 	// Log final usage if we collected any
 	if s.usage != nil && (s.usage.TotalTokens > 0 || s.usage.CompletionTokens > 0) {
 		// If we only have completion tokens, estimate total
@@ -325,6 +342,28 @@ func (s *StreamingTokenExtractor) processStream() {
 	}
 
 	s.completed = true
+}
+
+// recordChoiceUsage notes whether a usage report covers the whole response
+// or a single choice, and keeps the latest count of each choice.
+func (s *StreamingTokenExtractor) recordChoiceUsage(chunk map[string]interface{}, completionTokens int) {
+	choices, _ := chunk["choices"].([]interface{})
+	if len(choices) == 0 {
+		s.totalUsageSeen = true
+		return
+	}
+	if len(choices) != 1 {
+		return
+	}
+	choice, _ := choices[0].(map[string]interface{})
+	index, ok := choice["index"].(float64)
+	if !ok {
+		return
+	}
+	if s.choiceCompletionTokens == nil {
+		s.choiceCompletionTokens = make(map[int]int)
+	}
+	s.choiceCompletionTokens[int(index)] = max(s.choiceCompletionTokens[int(index)], completionTokens)
 }
 
 func isTerminalResponseEvent(eventType string) bool {
