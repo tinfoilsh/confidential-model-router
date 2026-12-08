@@ -1,10 +1,13 @@
 package manager
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"strings"
 	"sync"
@@ -24,9 +27,9 @@ type reportedEvent struct {
 	Attributes       map[string]string `json:"attributes"`
 }
 
-// streamBillingEvents proxies one streaming request to a backend that
-// answers with status and stream, and returns the billing events reported.
-func streamBillingEvents(t *testing.T, status int, stream string) []reportedEvent {
+// billedStreamProxy returns a proxy to backend whose billing events are
+// collected, and a function that flushes and returns them.
+func billedStreamProxy(t *testing.T, backend http.Handler) (*httputil.ReverseProxy, func() []reportedEvent) {
 	t.Helper()
 	var mu sync.Mutex
 	var events []reportedEvent
@@ -41,34 +44,45 @@ func streamBillingEvents(t *testing.T, status int, stream string) []reportedEven
 		events = append(events, delivery.Events...)
 		mu.Unlock()
 	}))
-	defer ingestion.Close()
+	t.Cleanup(ingestion.Close)
 	collector := billing.NewCollector(ingestion.URL, "test-router", "test-secret")
-	defer collector.Stop()
+	t.Cleanup(collector.Stop)
 
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(backend)
+	t.Cleanup(server.Close)
+	target, _ := url.Parse(server.URL)
+	proxy := newProxy(target.Host, "request-priced-model", nil, collector, newCircuitBreaker())
+	proxy.Transport = http.DefaultTransport
+	proxy.Director = func(req *http.Request) { req.URL.Scheme, req.URL.Host = target.Scheme, target.Host }
+
+	return proxy, func() []reportedEvent {
+		collector.Stop()
+		mu.Lock()
+		defer mu.Unlock()
+		return events
+	}
+}
+
+// streamBillingEvents proxies one streaming request to a backend that
+// answers with status and stream, and returns the billing events reported.
+func streamBillingEvents(t *testing.T, status int, stream string) []reportedEvent {
+	t.Helper()
+	proxy, reported := billedStreamProxy(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, stream)
 	}))
-	defer backend.Close()
-	target, _ := url.Parse(backend.URL)
-	proxy := newProxy(target.Host, "request-priced-model", nil, collector, newCircuitBreaker())
-	proxy.Transport = http.DefaultTransport
-	proxy.Director = func(req *http.Request) { req.URL.Scheme, req.URL.Host = target.Scheme, target.Host }
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", strings.NewReader("audio"))
 	req.Header.Set("Authorization", "Bearer tk_customer")
 	req.Header.Set("X-Tinfoil-Client-Requested-Usage", "true")
 	recorder := httptest.NewRecorder()
 	proxy.ServeHTTP(recorder, req)
-	collector.Stop()
 
 	if recorder.Code != status || recorder.Body.String() != stream {
 		t.Fatalf("client received status %d and body %q, want %d and %q", recorder.Code, recorder.Body.String(), status, stream)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	return events
+	return reported()
 }
 
 // A streamed answer is billed once whether or not the engine reports usage,
@@ -110,4 +124,50 @@ func TestProxyBillsStreamedResponseOnce(t *testing.T) {
 			t.Fatalf("billing events = %+v, want none for a failed stream", events)
 		}
 	})
+}
+
+// A client that leaves part way through a stream has still been served, so
+// the request is billed once even though the stream never finishes.
+func TestProxyBillsStreamAbandonedByClient(t *testing.T) {
+	const transcript = "data: {\"type\":\"transcription.chunk\",\"text\":\"hello\"}\n"
+	proxy, reported := billedStreamProxy(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, transcript+"\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	// The proxy returns only once the stream has reported its outcome,
+	// because nothing else ends its read of an idle stream.
+	served := make(chan struct{})
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(served)
+		proxy.ServeHTTP(w, r)
+	}))
+	defer router.Close()
+
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, router.URL+"/v1/audio/transcriptions", strings.NewReader("audio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer tk_customer")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if line, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil || line != transcript {
+		t.Fatalf("first stream line = %q, %v; want %q", line, err, transcript)
+	}
+	leave()
+	<-served
+
+	events := reported()
+	if len(events) != 1 {
+		t.Fatalf("billing events = %+v, want exactly one", events)
+	}
+	if event := events[0]; event.CustomerRequests != 1 || event.Attributes["streaming"] != "true" {
+		t.Fatalf("billing event = %+v, want one streamed customer request", event)
+	}
 }
