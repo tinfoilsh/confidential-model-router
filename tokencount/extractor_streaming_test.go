@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -178,7 +179,7 @@ func TestExtractTokensFromResponseWithHandler_Parameters(t *testing.T) {
 	}
 
 	// Call with clientRequestedUsage = true
-	body, usage, err := ExtractTokensFromResponseWithHandler(makeResponse(), "test-model", usageHandler, true)
+	body, usage, err := ExtractTokensFromResponseWithHandler(makeResponse(), "test-model", usageHandler, true, nil)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -902,6 +903,137 @@ data: [DONE]
 			if hasEmptyChoices != tt.shouldHaveEmptyChoices {
 				t.Errorf("%s: Expected empty choices=%v, got %v\nScenario: %s",
 					tt.name, tt.shouldHaveEmptyChoices, hasEmptyChoices, tt.scenario)
+			}
+		})
+	}
+}
+
+// A stream reports its outcome at most once: usage when the engine sent any,
+// otherwise the fallback that bills per-request models, even when the
+// upstream connection fails before the stream ends. A stream that reports an
+// error and no usage has nothing to bill.
+func TestStreamReportsUsageOrItsAbsenceOnce(t *testing.T) {
+	const transcript = "data: {\"type\":\"transcription.chunk\",\"text\":\"hello\"}\n\n"
+	const usageChunk = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10}}\n\n"
+	cases := []struct {
+		name             string
+		upstream         io.ReadCloser
+		wantUsageCalls   int
+		wantNoUsageCalls int
+	}{
+		{
+			name:             "stream without usage",
+			upstream:         io.NopCloser(strings.NewReader(transcript + "data: [DONE]\n\n")),
+			wantNoUsageCalls: 1,
+		},
+		{
+			name:           "stream with usage",
+			upstream:       io.NopCloser(strings.NewReader(transcript + usageChunk + "data: [DONE]\n\n")),
+			wantUsageCalls: 1,
+		},
+		{
+			name:             "upstream fails before any usage",
+			upstream:         &failingReader{prefix: strings.NewReader(transcript), err: errors.New("connection reset by peer")},
+			wantNoUsageCalls: 1,
+		},
+		{
+			name:           "upstream fails after usage",
+			upstream:       &failingReader{prefix: strings.NewReader(usageChunk), err: errors.New("connection reset by peer")},
+			wantUsageCalls: 1,
+		},
+		{
+			name:     "stream reports an error",
+			upstream: io.NopCloser(strings.NewReader(transcript + "data: {\"error\":{\"message\":\"engine failed\"}}\n\ndata: [DONE]\n\n")),
+		},
+		{
+			name:     "response fails",
+			upstream: io.NopCloser(strings.NewReader("event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n")),
+		},
+		{
+			name:           "stream reports an error after usage",
+			upstream:       io.NopCloser(strings.NewReader(usageChunk + "data: {\"error\":{\"message\":\"engine failed\"}}\n\ndata: [DONE]\n\n")),
+			wantUsageCalls: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       tc.upstream,
+			}
+			var usageCalls, noUsageCalls int
+			body, _, err := ExtractTokensFromResponseWithHandler(resp, "test-model",
+				func(*Usage) { usageCalls++ }, true, func() { noUsageCalls++ })
+			if err != nil {
+				t.Fatalf("ExtractTokensFromResponseWithHandler() error = %v", err)
+			}
+			// The stream reports before it closes the pipe, so the counters
+			// are settled once the body has been drained.
+			_, _ = io.Copy(io.Discard, body)
+
+			if usageCalls != tc.wantUsageCalls || noUsageCalls != tc.wantNoUsageCalls {
+				t.Fatalf("usage calls = %d, no-usage calls = %d, want %d and %d",
+					usageCalls, noUsageCalls, tc.wantUsageCalls, tc.wantNoUsageCalls)
+			}
+		})
+	}
+}
+
+// With continuous usage stats each chunk counts only its own choice and the
+// final usage chunk carries the sum, so a stream cut short before that chunk
+// must still report every choice it streamed.
+func TestMultiChoiceStreamUsage(t *testing.T) {
+	choiceChunk := func(index, completionTokens int) string {
+		return fmt.Sprintf("data: {\"choices\":[{\"index\":%d,\"delta\":{\"content\":\"x\"}}],\"usage\":{\"prompt_tokens\":32,\"completion_tokens\":%d,\"total_tokens\":%d}}\n\n",
+			index, completionTokens, 32+completionTokens)
+	}
+	twoChoices := choiceChunk(0, 0) + choiceChunk(1, 0) + choiceChunk(0, 1) + choiceChunk(1, 4) +
+		choiceChunk(0, 2) + choiceChunk(1, 5) + choiceChunk(0, 6) + choiceChunk(1, 8) + choiceChunk(0, 8)
+	const finalUsage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":32,\"completion_tokens\":16,\"total_tokens\":48}}\n\n"
+	cutShort := errors.New("client went away")
+
+	cases := []struct {
+		name           string
+		upstream       io.ReadCloser
+		wantCompletion int
+		wantTotal      int
+	}{
+		{
+			name:           "two choices cut short before the final usage chunk",
+			upstream:       &failingReader{prefix: strings.NewReader(twoChoices), err: cutShort},
+			wantCompletion: 16,
+			wantTotal:      48,
+		},
+		{
+			name:           "two choices with the final usage chunk",
+			upstream:       io.NopCloser(strings.NewReader(twoChoices + finalUsage + "data: [DONE]\n\n")),
+			wantCompletion: 16,
+			wantTotal:      48,
+		},
+		{
+			name:           "one choice cut short",
+			upstream:       &failingReader{prefix: strings.NewReader(choiceChunk(0, 3) + choiceChunk(0, 7)), err: cutShort},
+			wantCompletion: 7,
+			wantTotal:      39,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			extractor := NewStreamingTokenExtractor(tc.upstream, pw, "test-model")
+			var got *Usage
+			extractor.usageHandler = func(usage *Usage) { got = usage }
+
+			go extractor.processStream()
+			_, _ = io.Copy(io.Discard, pr)
+
+			if got == nil {
+				t.Fatal("no usage reported")
+			}
+			if got.PromptTokens != 32 || got.CompletionTokens != tc.wantCompletion || got.TotalTokens != tc.wantTotal {
+				t.Fatalf("usage = prompt %d, completion %d, total %d; want prompt 32, completion %d, total %d",
+					got.PromptTokens, got.CompletionTokens, got.TotalTokens, tc.wantCompletion, tc.wantTotal)
 			}
 		})
 	}

@@ -110,12 +110,13 @@ func (t *teeReaderCloser) Close() error {
 // ExtractTokensFromResponse extracts token counts from HTTP response using TeeReader
 // It doesn't buffer the response, allowing streaming to work properly
 func ExtractTokensFromResponse(resp *http.Response, model string) (io.ReadCloser, *Usage, error) {
-	return ExtractTokensFromResponseWithHandler(resp, model, nil, false)
+	return ExtractTokensFromResponseWithHandler(resp, model, nil, false, nil)
 }
 
 // ExtractTokensFromResponseWithHandler extracts token counts with an optional usage handler for streaming
 // clientRequestedUsage indicates if the client explicitly requested usage stats in their request
-func ExtractTokensFromResponseWithHandler(resp *http.Response, model string, usageHandler func(*Usage), clientRequestedUsage bool) (io.ReadCloser, *Usage, error) {
+// streamWithoutUsageHandler, when set, is called once for a streaming response that ends without reporting usage or an error
+func ExtractTokensFromResponseWithHandler(resp *http.Response, model string, usageHandler func(*Usage), clientRequestedUsage bool, streamWithoutUsageHandler func()) (io.ReadCloser, *Usage, error) {
 	contentType := resp.Header.Get("Content-Type")
 
 	// For streaming responses, use the streaming extractor
@@ -124,6 +125,7 @@ func ExtractTokensFromResponseWithHandler(resp *http.Response, model string, usa
 		extractor := NewStreamingTokenExtractor(resp.Body, pw, model)
 		extractor.usageHandler = usageHandler
 		extractor.clientRequestedUsage = clientRequestedUsage
+		extractor.withoutUsageHandler = streamWithoutUsageHandler
 		go extractor.processStream()
 		return pr, nil, nil
 	}
@@ -165,6 +167,12 @@ type StreamingTokenExtractor struct {
 	completed            bool
 	usageHandler         func(*Usage) // Callback for when usage is extracted
 	clientRequestedUsage bool         // Whether client explicitly requested usage stats
+	withoutUsageHandler  func()       // Callback for a stream that ends without usage
+	failed               bool         // Whether the stream reported an error
+	// With continuous usage stats the engine counts each choice on its own
+	// chunks and sums the choices only on its final usage chunk.
+	choiceCompletionTokens map[int]int
+	totalUsageSeen         bool
 }
 
 // NewStreamingTokenExtractor creates a new streaming token extractor that intercepts SSE chunks
@@ -216,6 +224,9 @@ func (s *StreamingTokenExtractor) processStream() {
 		if strings.HasPrefix(line, "event:") {
 			eventType := strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 			terminalResponseEvent = isTerminalResponseEvent(eventType)
+			if isFailedResponseEvent(eventType) {
+				s.failed = true
+			}
 		}
 
 		// If the previous line was filtered and this is an empty line, skip it
@@ -244,6 +255,9 @@ func (s *StreamingTokenExtractor) processStream() {
 					if eventType, ok := chunk["type"].(string); ok && isTerminalResponseEvent(eventType) {
 						terminalEventPending = true
 					}
+					if eventType, _ := chunk["type"].(string); chunk["error"] != nil || isFailedResponseEvent(eventType) {
+						s.failed = true
+					}
 					// Check for usage in the chunk (Chat Completions API)
 					// or nested under "response" (Responses API streaming)
 					usageData, ok := chunk["usage"]
@@ -270,6 +284,7 @@ func (s *StreamingTokenExtractor) processStream() {
 							if usage.PromptTokensDetails != nil {
 								s.usage.PromptTokensDetails = usage.PromptTokensDetails
 							}
+							s.recordChoiceUsage(chunk, usage.CompletionTokens)
 						}
 
 						// Check if this is a usage-only chunk that should be filtered
@@ -306,6 +321,18 @@ func (s *StreamingTokenExtractor) processStream() {
 		}
 	}
 
+	// A multi-choice stream that ended before the engine's final usage chunk
+	// has only seen per-choice counts, so its usage is their sum rather than
+	// the count of whichever choice was streamed last.
+	if !s.totalUsageSeen && len(s.choiceCompletionTokens) > 1 {
+		completionTokens := 0
+		for _, tokens := range s.choiceCompletionTokens {
+			completionTokens += tokens
+		}
+		s.usage.CompletionTokens = completionTokens
+		s.usage.TotalTokens = s.usage.PromptTokens + completionTokens
+	}
+
 	// Log final usage if we collected any
 	if s.usage != nil && (s.usage.TotalTokens > 0 || s.usage.CompletionTokens > 0) {
 		// If we only have completion tokens, estimate total
@@ -317,9 +344,38 @@ func (s *StreamingTokenExtractor) processStream() {
 		if s.usageHandler != nil {
 			s.usageHandler(s.usage)
 		}
+	} else if s.withoutUsageHandler != nil && !s.failed {
+		s.withoutUsageHandler()
 	}
 
 	s.completed = true
+}
+
+// recordChoiceUsage notes whether a usage report covers the whole response
+// or a single choice, and keeps the latest count of each choice.
+func (s *StreamingTokenExtractor) recordChoiceUsage(chunk map[string]interface{}, completionTokens int) {
+	choices, _ := chunk["choices"].([]interface{})
+	if len(choices) == 0 {
+		s.totalUsageSeen = true
+		return
+	}
+	if len(choices) != 1 {
+		return
+	}
+	choice, _ := choices[0].(map[string]interface{})
+	index, ok := choice["index"].(float64)
+	if !ok {
+		return
+	}
+	if s.choiceCompletionTokens == nil {
+		s.choiceCompletionTokens = make(map[int]int)
+	}
+	s.choiceCompletionTokens[int(index)] = max(s.choiceCompletionTokens[int(index)], completionTokens)
+}
+
+// isFailedResponseEvent reports whether an event says the response failed.
+func isFailedResponseEvent(eventType string) bool {
+	return eventType == "response.failed" || eventType == "error"
 }
 
 func isTerminalResponseEvent(eventType string) bool {
