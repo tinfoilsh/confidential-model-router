@@ -506,9 +506,16 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 			}
 		}
 
+		// A successful stream that ends without usage (e.g. whisper) bills
+		// one zero-token event, like the non-streaming responses below.
+		var streamWithoutUsageHandler func()
+		if resp.StatusCode == http.StatusOK {
+			streamWithoutUsageHandler = emitZeroTokenEvent
+		}
+
 		// For streaming responses, use the standard token extraction with handler
 		// (usage will be set as trailer via the wrapper)
-		newBody, _, err := tokencount.ExtractTokensFromResponseWithHandler(resp, modelName, usageHandler, clientRequestedUsage)
+		newBody, _, err := tokencount.ExtractTokensFromResponseWithHandler(resp, modelName, usageHandler, clientRequestedUsage, streamWithoutUsageHandler)
 		if err != nil {
 			log.WithError(err).Error("Failed to extract tokens from response")
 			// Don't fail the request, just log the error

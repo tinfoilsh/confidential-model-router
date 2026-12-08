@@ -178,7 +178,7 @@ func TestExtractTokensFromResponseWithHandler_Parameters(t *testing.T) {
 	}
 
 	// Call with clientRequestedUsage = true
-	body, usage, err := ExtractTokensFromResponseWithHandler(makeResponse(), "test-model", usageHandler, true)
+	body, usage, err := ExtractTokensFromResponseWithHandler(makeResponse(), "test-model", usageHandler, true, nil)
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}
@@ -902,6 +902,64 @@ data: [DONE]
 			if hasEmptyChoices != tt.shouldHaveEmptyChoices {
 				t.Errorf("%s: Expected empty choices=%v, got %v\nScenario: %s",
 					tt.name, tt.shouldHaveEmptyChoices, hasEmptyChoices, tt.scenario)
+			}
+		})
+	}
+}
+
+// A stream reports its outcome exactly once: usage when the engine sent any,
+// otherwise the fallback that bills per-request models, even when the
+// upstream connection fails before the stream ends.
+func TestStreamReportsUsageOrItsAbsenceOnce(t *testing.T) {
+	const transcript = "data: {\"type\":\"transcription.chunk\",\"text\":\"hello\"}\n\n"
+	const usageChunk = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10}}\n\n"
+	cases := []struct {
+		name             string
+		upstream         io.ReadCloser
+		wantUsageCalls   int
+		wantNoUsageCalls int
+	}{
+		{
+			name:             "stream without usage",
+			upstream:         io.NopCloser(strings.NewReader(transcript + "data: [DONE]\n\n")),
+			wantNoUsageCalls: 1,
+		},
+		{
+			name:           "stream with usage",
+			upstream:       io.NopCloser(strings.NewReader(transcript + usageChunk + "data: [DONE]\n\n")),
+			wantUsageCalls: 1,
+		},
+		{
+			name:             "upstream fails before any usage",
+			upstream:         &failingReader{prefix: strings.NewReader(transcript), err: errors.New("connection reset by peer")},
+			wantNoUsageCalls: 1,
+		},
+		{
+			name:           "upstream fails after usage",
+			upstream:       &failingReader{prefix: strings.NewReader(usageChunk), err: errors.New("connection reset by peer")},
+			wantUsageCalls: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       tc.upstream,
+			}
+			var usageCalls, noUsageCalls int
+			body, _, err := ExtractTokensFromResponseWithHandler(resp, "test-model",
+				func(*Usage) { usageCalls++ }, true, func() { noUsageCalls++ })
+			if err != nil {
+				t.Fatalf("ExtractTokensFromResponseWithHandler() error = %v", err)
+			}
+			// The stream reports before it closes the pipe, so the counters
+			// are settled once the body has been drained.
+			_, _ = io.Copy(io.Discard, body)
+
+			if usageCalls != tc.wantUsageCalls || noUsageCalls != tc.wantNoUsageCalls {
+				t.Fatalf("usage calls = %d, no-usage calls = %d, want %d and %d",
+					usageCalls, noUsageCalls, tc.wantUsageCalls, tc.wantNoUsageCalls)
 			}
 		})
 	}

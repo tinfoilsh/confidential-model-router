@@ -110,12 +110,13 @@ func (t *teeReaderCloser) Close() error {
 // ExtractTokensFromResponse extracts token counts from HTTP response using TeeReader
 // It doesn't buffer the response, allowing streaming to work properly
 func ExtractTokensFromResponse(resp *http.Response, model string) (io.ReadCloser, *Usage, error) {
-	return ExtractTokensFromResponseWithHandler(resp, model, nil, false)
+	return ExtractTokensFromResponseWithHandler(resp, model, nil, false, nil)
 }
 
 // ExtractTokensFromResponseWithHandler extracts token counts with an optional usage handler for streaming
 // clientRequestedUsage indicates if the client explicitly requested usage stats in their request
-func ExtractTokensFromResponseWithHandler(resp *http.Response, model string, usageHandler func(*Usage), clientRequestedUsage bool) (io.ReadCloser, *Usage, error) {
+// streamWithoutUsageHandler, when set, is called once for a streaming response that ends without reporting usage
+func ExtractTokensFromResponseWithHandler(resp *http.Response, model string, usageHandler func(*Usage), clientRequestedUsage bool, streamWithoutUsageHandler func()) (io.ReadCloser, *Usage, error) {
 	contentType := resp.Header.Get("Content-Type")
 
 	// For streaming responses, use the streaming extractor
@@ -124,6 +125,7 @@ func ExtractTokensFromResponseWithHandler(resp *http.Response, model string, usa
 		extractor := NewStreamingTokenExtractor(resp.Body, pw, model)
 		extractor.usageHandler = usageHandler
 		extractor.clientRequestedUsage = clientRequestedUsage
+		extractor.withoutUsageHandler = streamWithoutUsageHandler
 		go extractor.processStream()
 		return pr, nil, nil
 	}
@@ -165,6 +167,7 @@ type StreamingTokenExtractor struct {
 	completed            bool
 	usageHandler         func(*Usage) // Callback for when usage is extracted
 	clientRequestedUsage bool         // Whether client explicitly requested usage stats
+	withoutUsageHandler  func()       // Callback for a stream that ends without usage
 }
 
 // NewStreamingTokenExtractor creates a new streaming token extractor that intercepts SSE chunks
@@ -317,6 +320,8 @@ func (s *StreamingTokenExtractor) processStream() {
 		if s.usageHandler != nil {
 			s.usageHandler(s.usage)
 		}
+	} else if s.withoutUsageHandler != nil {
+		s.withoutUsageHandler()
 	}
 
 	s.completed = true
