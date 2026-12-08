@@ -115,7 +115,7 @@ func ExtractTokensFromResponse(resp *http.Response, model string) (io.ReadCloser
 
 // ExtractTokensFromResponseWithHandler extracts token counts with an optional usage handler for streaming
 // clientRequestedUsage indicates if the client explicitly requested usage stats in their request
-// streamWithoutUsageHandler, when set, is called once for a streaming response that ends without reporting usage
+// streamWithoutUsageHandler, when set, is called once for a streaming response that ends without reporting usage or an error
 func ExtractTokensFromResponseWithHandler(resp *http.Response, model string, usageHandler func(*Usage), clientRequestedUsage bool, streamWithoutUsageHandler func()) (io.ReadCloser, *Usage, error) {
 	contentType := resp.Header.Get("Content-Type")
 
@@ -168,6 +168,7 @@ type StreamingTokenExtractor struct {
 	usageHandler         func(*Usage) // Callback for when usage is extracted
 	clientRequestedUsage bool         // Whether client explicitly requested usage stats
 	withoutUsageHandler  func()       // Callback for a stream that ends without usage
+	failed               bool         // Whether the stream reported an error
 	// With continuous usage stats the engine counts each choice on its own
 	// chunks and sums the choices only on its final usage chunk.
 	choiceCompletionTokens map[int]int
@@ -223,6 +224,9 @@ func (s *StreamingTokenExtractor) processStream() {
 		if strings.HasPrefix(line, "event:") {
 			eventType := strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 			terminalResponseEvent = isTerminalResponseEvent(eventType)
+			if isFailedResponseEvent(eventType) {
+				s.failed = true
+			}
 		}
 
 		// If the previous line was filtered and this is an empty line, skip it
@@ -250,6 +254,9 @@ func (s *StreamingTokenExtractor) processStream() {
 				if err := json.Unmarshal([]byte(data), &chunk); err == nil {
 					if eventType, ok := chunk["type"].(string); ok && isTerminalResponseEvent(eventType) {
 						terminalEventPending = true
+					}
+					if eventType, _ := chunk["type"].(string); chunk["error"] != nil || isFailedResponseEvent(eventType) {
+						s.failed = true
 					}
 					// Check for usage in the chunk (Chat Completions API)
 					// or nested under "response" (Responses API streaming)
@@ -337,7 +344,7 @@ func (s *StreamingTokenExtractor) processStream() {
 		if s.usageHandler != nil {
 			s.usageHandler(s.usage)
 		}
-	} else if s.withoutUsageHandler != nil {
+	} else if s.withoutUsageHandler != nil && !s.failed {
 		s.withoutUsageHandler()
 	}
 
@@ -364,6 +371,11 @@ func (s *StreamingTokenExtractor) recordChoiceUsage(chunk map[string]interface{}
 		s.choiceCompletionTokens = make(map[int]int)
 	}
 	s.choiceCompletionTokens[int(index)] = max(s.choiceCompletionTokens[int(index)], completionTokens)
+}
+
+// isFailedResponseEvent reports whether an event says the response failed.
+func isFailedResponseEvent(eventType string) bool {
+	return eventType == "response.failed" || eventType == "error"
 }
 
 func isTerminalResponseEvent(eventType string) bool {

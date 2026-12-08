@@ -124,6 +124,12 @@ func TestProxyBillsStreamedResponseOnce(t *testing.T) {
 			t.Fatalf("billing events = %+v, want none for a failed stream", events)
 		}
 	})
+
+	t.Run("stream that reports an error", func(t *testing.T) {
+		if events := streamBillingEvents(t, http.StatusOK, transcript+"data: {\"error\":{\"message\":\"engine failed\"}}\n\n"+done); len(events) != 0 {
+			t.Fatalf("billing events = %+v, want none for a stream that reports an error", events)
+		}
+	})
 }
 
 // A client that leaves part way through a stream has still been served, so

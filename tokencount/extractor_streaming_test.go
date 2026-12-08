@@ -908,9 +908,10 @@ data: [DONE]
 	}
 }
 
-// A stream reports its outcome exactly once: usage when the engine sent any,
+// A stream reports its outcome at most once: usage when the engine sent any,
 // otherwise the fallback that bills per-request models, even when the
-// upstream connection fails before the stream ends.
+// upstream connection fails before the stream ends. A stream that reports an
+// error and no usage has nothing to bill.
 func TestStreamReportsUsageOrItsAbsenceOnce(t *testing.T) {
 	const transcript = "data: {\"type\":\"transcription.chunk\",\"text\":\"hello\"}\n\n"
 	const usageChunk = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10}}\n\n"
@@ -938,6 +939,19 @@ func TestStreamReportsUsageOrItsAbsenceOnce(t *testing.T) {
 		{
 			name:           "upstream fails after usage",
 			upstream:       &failingReader{prefix: strings.NewReader(usageChunk), err: errors.New("connection reset by peer")},
+			wantUsageCalls: 1,
+		},
+		{
+			name:     "stream reports an error",
+			upstream: io.NopCloser(strings.NewReader(transcript + "data: {\"error\":{\"message\":\"engine failed\"}}\n\ndata: [DONE]\n\n")),
+		},
+		{
+			name:     "response fails",
+			upstream: io.NopCloser(strings.NewReader("event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n")),
+		},
+		{
+			name:           "stream reports an error after usage",
+			upstream:       io.NopCloser(strings.NewReader(usageChunk + "data: {\"error\":{\"message\":\"engine failed\"}}\n\ndata: [DONE]\n\n")),
 			wantUsageCalls: 1,
 		},
 	}

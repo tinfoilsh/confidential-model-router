@@ -506,8 +506,9 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 			}
 		}
 
-		// A successful stream that ends without usage (e.g. whisper) bills
-		// one zero-token event, like the non-streaming responses below.
+		// A successful stream that ends without usage or an error (e.g.
+		// whisper) bills one zero-token event, like the non-streaming
+		// responses below.
 		var streamWithoutUsageHandler func()
 		if resp.StatusCode == http.StatusOK {
 			streamWithoutUsageHandler = emitZeroTokenEvent
