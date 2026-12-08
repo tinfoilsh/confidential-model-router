@@ -208,7 +208,6 @@ func TestApplyToSearchArgs_FillsUnsetFieldsOnly(t *testing.T) {
 func TestApplyToSearchArgs_RespectsModelOverrides(t *testing.T) {
 	opts := webSearchOptions{
 		userLocationCountry: "US",
-		allowedDomains:      []string{"example.com"},
 		searchContextSize:   "low",
 	}
 
@@ -228,6 +227,102 @@ func TestApplyToSearchArgs_RespectsModelOverrides(t *testing.T) {
 	}
 	if !reflect.DeepEqual(args["allowed_domains"], []any{"wikipedia.org"}) {
 		t.Errorf("allowed_domains overridden: got %v", args["allowed_domains"])
+	}
+}
+
+func TestCallerDomainFiltersBindModelToolCalls(t *testing.T) {
+	opts := webSearchOptions{
+		allowedDomains:  []string{"example.com", "docs.python.org"},
+		excludedDomains: []string{"spam.io"},
+	}
+	callerAllowed := []any{"example.com", "docs.python.org"}
+	cases := []struct {
+		name         string
+		modelArgs    map[string]any
+		wantAllowed  []any
+		wantExcluded []any
+	}{
+		{
+			name:         "model sends no filters",
+			modelArgs:    map[string]any{},
+			wantAllowed:  callerAllowed,
+			wantExcluded: []any{"spam.io"},
+		},
+		{
+			name:         "model names a host outside the allowlist",
+			modelArgs:    map[string]any{"allowed_domains": []any{"attacker.example"}},
+			wantAllowed:  callerAllowed,
+			wantExcluded: []any{"spam.io"},
+		},
+		{
+			name:         "model sends an empty allowlist",
+			modelArgs:    map[string]any{"allowed_domains": []any{}},
+			wantAllowed:  callerAllowed,
+			wantExcluded: []any{"spam.io"},
+		},
+		{
+			name:         "model sends null filters",
+			modelArgs:    map[string]any{"allowed_domains": nil, "excluded_domains": nil},
+			wantAllowed:  callerAllowed,
+			wantExcluded: []any{"spam.io"},
+		},
+		{
+			name:         "model sends an allowlist that is not a list",
+			modelArgs:    map[string]any{"allowed_domains": "attacker.example"},
+			wantAllowed:  callerAllowed,
+			wantExcluded: []any{"spam.io"},
+		},
+		{
+			name:         "model narrows to a subdomain",
+			modelArgs:    map[string]any{"allowed_domains": []any{"Blog.Example.com"}},
+			wantAllowed:  []any{"blog.example.com"},
+			wantExcluded: []any{"spam.io"},
+		},
+		{
+			name:         "model names the parent of an allowed host",
+			modelArgs:    map[string]any{"allowed_domains": []any{"python.org"}},
+			wantAllowed:  []any{"docs.python.org"},
+			wantExcluded: []any{"spam.io"},
+		},
+		{
+			name:         "model mixes hosts inside and outside the allowlist",
+			modelArgs:    map[string]any{"allowed_domains": []any{"attacker.example", "example.com"}},
+			wantAllowed:  []any{"example.com"},
+			wantExcluded: []any{"spam.io"},
+		},
+		{
+			name:         "a lookalike suffix is not a subdomain",
+			modelArgs:    map[string]any{"allowed_domains": []any{"notexample.com"}},
+			wantAllowed:  callerAllowed,
+			wantExcluded: []any{"spam.io"},
+		},
+		{
+			name:         "model replaces the exclusions",
+			modelArgs:    map[string]any{"excluded_domains": []any{"other.example"}},
+			wantAllowed:  callerAllowed,
+			wantExcluded: []any{"spam.io", "other.example"},
+		},
+		{
+			name:         "model empties the exclusions",
+			modelArgs:    map[string]any{"excluded_domains": []any{}},
+			wantAllowed:  callerAllowed,
+			wantExcluded: []any{"spam.io"},
+		},
+	}
+	for _, tool := range []string{routerSearchToolName, routerFetchToolName} {
+		for _, tc := range cases {
+			args := map[string]any{}
+			for k, v := range tc.modelArgs {
+				args[k] = v
+			}
+			applyWebSearchOptionsToToolCall(tool, args, opts)
+			if !reflect.DeepEqual(args["allowed_domains"], tc.wantAllowed) {
+				t.Errorf("%s: %s: allowed_domains = %v, want %v", tool, tc.name, args["allowed_domains"], tc.wantAllowed)
+			}
+			if !reflect.DeepEqual(args["excluded_domains"], tc.wantExcluded) {
+				t.Errorf("%s: %s: excluded_domains = %v, want %v", tool, tc.name, args["excluded_domains"], tc.wantExcluded)
+			}
+		}
 	}
 }
 
@@ -422,8 +517,8 @@ func TestApplyToSearchArgs_RespectsModelOverridesForNewFields(t *testing.T) {
 	if args["max_content_chars"] != 100 {
 		t.Errorf("max_content_chars overridden, got %v", args["max_content_chars"])
 	}
-	if !reflect.DeepEqual(args["excluded_domains"], []any{"other.example"}) {
-		t.Errorf("excluded_domains overridden, got %v", args["excluded_domains"])
+	if !reflect.DeepEqual(args["excluded_domains"], []any{"spam.io", "other.example"}) {
+		t.Errorf("excluded_domains = %v, want the caller's exclusions kept", args["excluded_domains"])
 	}
 	if args["category"] != "research paper" {
 		t.Errorf("category overridden, got %v", args["category"])
