@@ -1,9 +1,12 @@
-# Trust anchor only (model -> repo pinning, requires a router release).
+# Trust anchors only (requires a router release).
 # Live config with domain and settings is set in the tinfoil backend.
 
 models:
   nomic-embed-text:
     repo: tinfoilsh/confidential-small-models
+    project: tinfoil-inference/small-models
+
+  qwen-embed-text:
     project: tinfoil-inference/small-models
 
   doc-upload:

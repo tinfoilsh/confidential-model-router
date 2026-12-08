@@ -1032,6 +1032,17 @@ func TestFilterModelsToServedRejectsMalformed(t *testing.T) {
 	}
 }
 
+func TestEmbeddedQwenEmbeddingTrustAnchor(t *testing.T) {
+	cfg, err := config.FromBytes(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, ok := cfg.Models["qwen-embed-text"]
+	if !ok || model.Project != "tinfoil-inference/small-models" || model.Repo != "" {
+		t.Fatalf("unexpected Qwen trust anchor: present=%v, model=%+v", ok, model)
+	}
+}
+
 // A release starts from the embedded config, and does not start if a model in
 // it names no trust anchor.
 func TestEmbeddedConfigNamesATrustAnchorForEveryModel(t *testing.T) {
