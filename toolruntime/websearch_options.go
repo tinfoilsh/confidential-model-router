@@ -3,6 +3,7 @@ package toolruntime
 import (
 	"encoding/json"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -140,9 +141,10 @@ func (o webSearchOptions) effectiveMaxContentChars() int {
 
 // applyToSearchArgs merges forwarded options into a `search` tool-call
 // argument map produced by the model, leaving any model-supplied overrides in
-// place so it can still narrow the request on its own. Cache-only mode is the
-// exception: it always overrides max_age_hours so neither the model nor the
-// caller can trigger a live crawl.
+// place so it can still narrow the request on its own. Cache-only mode and
+// the domain filters are the exceptions: cache-only always overrides
+// max_age_hours so neither the model nor the caller can trigger a live crawl,
+// and the caller's domain filters always bind (see applyDomainFilters).
 func (o webSearchOptions) applyToSearchArgs(arguments map[string]any) {
 	if arguments == nil {
 		return
@@ -167,16 +169,7 @@ func (o webSearchOptions) applyToSearchArgs(arguments map[string]any) {
 			arguments["user_location_country"] = o.userLocationCountry
 		}
 	}
-	if len(o.allowedDomains) > 0 {
-		if _, set := arguments["allowed_domains"]; !set {
-			arguments["allowed_domains"] = toAnySlice(o.allowedDomains)
-		}
-	}
-	if len(o.excludedDomains) > 0 {
-		if _, set := arguments["excluded_domains"]; !set {
-			arguments["excluded_domains"] = toAnySlice(o.excludedDomains)
-		}
-	}
+	o.applyDomainFilters(arguments)
 	if o.category != "" {
 		if _, set := arguments["category"]; !set {
 			arguments["category"] = o.category
@@ -218,16 +211,62 @@ func (o webSearchOptions) applyToFetchArgs(arguments map[string]any) {
 	if arguments == nil {
 		return
 	}
+	o.applyDomainFilters(arguments)
+}
+
+// applyDomainFilters makes the caller's domain filters binding on a tool
+// call. The model's own lists arrive in the same arguments the caller's
+// filters are written to, so they are reconciled rather than trusted: the
+// model can narrow the allowlist to hosts inside it and can add exclusions,
+// but it can never reach a host the caller ruled out.
+func (o webSearchOptions) applyDomainFilters(arguments map[string]any) {
 	if len(o.allowedDomains) > 0 {
-		if _, set := arguments["allowed_domains"]; !set {
-			arguments["allowed_domains"] = toAnySlice(o.allowedDomains)
-		}
+		requested := extractDomainListFromFilterMap(arguments, "allowed_domains")
+		arguments["allowed_domains"] = toAnySlice(narrowAllowedDomains(o.allowedDomains, requested))
 	}
 	if len(o.excludedDomains) > 0 {
-		if _, set := arguments["excluded_domains"]; !set {
-			arguments["excluded_domains"] = toAnySlice(o.excludedDomains)
+		requested := extractDomainListFromFilterMap(arguments, "excluded_domains")
+		arguments["excluded_domains"] = toAnySlice(mergeDomains(o.excludedDomains, requested))
+	}
+}
+
+// narrowAllowedDomains returns the part of the caller's allowlist the model
+// asked for. A requested domain inside an allowed one is kept as requested,
+// and an allowed domain inside a requested one is kept as allowed. When the
+// two lists share nothing, the caller's allowlist applies unchanged.
+func narrowAllowedDomains(allowed, requested []string) []string {
+	var narrowed []string
+	for _, domain := range requested {
+		for _, permitted := range allowed {
+			switch {
+			case domainWithin(domain, permitted):
+				narrowed = mergeDomains(narrowed, []string{domain})
+			case domainWithin(permitted, domain):
+				narrowed = mergeDomains(narrowed, []string{permitted})
+			}
 		}
 	}
+	if len(narrowed) == 0 {
+		return allowed
+	}
+	return narrowed
+}
+
+// domainWithin reports whether host is domain or one of its subdomains, the
+// same match the websearch server applies to both filters.
+func domainWithin(host, domain string) bool {
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+// mergeDomains appends the entries of extra that base does not already hold.
+func mergeDomains(base, extra []string) []string {
+	merged := append([]string(nil), base...)
+	for _, domain := range extra {
+		if !slices.Contains(merged, domain) {
+			merged = append(merged, domain)
+		}
+	}
+	return merged
 }
 
 // parseChatWebSearchOptions extracts OpenAI's documented web_search_options
