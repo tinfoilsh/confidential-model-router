@@ -376,6 +376,61 @@ func TestAttestationRenewalUsesAcceptedConfiguration(t *testing.T) {
 	}
 }
 
+// A runtime config must repeat the repo a release pins. A release that pins a
+// model by its project alone applies a runtime config that still names a repo.
+func TestRuntimeConfigRepoIsComparedOnlyWhenPinned(t *testing.T) {
+	const (
+		configMode = 0o600
+		addedHost  = "added.example"
+	)
+	for _, tc := range []struct {
+		name, pinned, runtime string
+		applied               bool
+	}{
+		{"pinned and repeated", renewalTestRepo, renewalTestRepo, true},
+		{"pinned and changed", renewalTestRepo, "tinfoilsh/untrusted", false},
+		{"pinned and left out", renewalTestRepo, "", false},
+		{"named without a pin", "", renewalTestRepo, true},
+		{"neither pinned nor named", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			verified := *testAttestation(now.Add(2*attestationRenewalWindow), now, "v1.0.0")
+			em, model, _ := renewalManager(t, &stubClient{verified: verified})
+			model.Repo, model.Project = tc.pinned, renewalTestProject
+			var pins []tinfoil.Trust
+			em.connect = func(_ context.Context, _ string, pin tinfoil.Trust) (enclaveClient, error) {
+				pins = append(pins, pin)
+				return &stubClient{verified: verified}, nil
+			}
+			data, err := yaml.Marshal(config.Config{Models: map[string]config.Model{renewalTestModel: {
+				Repo: tc.runtime, Project: renewalTestProject, Hostnames: []string{renewalTestHost, addedHost},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			em.updateConfigURL = t.TempDir() + "/config.yaml"
+			if err := os.WriteFile(em.updateConfigURL, data, configMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := em.sync(); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.applied {
+				if len(pins) != 0 || len(model.configuredHosts) != 1 {
+					t.Fatalf("a runtime config naming another repo was applied: verified against %+v", pins)
+				}
+				return
+			}
+			t.Cleanup(func() { model.Enclaves[addedHost].shutdown() })
+			want := trustOf(tc.pinned, renewalTestProject)
+			if len(pins) != 1 || !reflect.DeepEqual(pins[0], want) || model.Enclaves[addedHost] == nil {
+				t.Fatalf("added host verified against %+v, want %+v", pins, want)
+			}
+		})
+	}
+}
+
 // A model's project comes from the config the router starts from. A runtime
 // config may leave the project out, and one that names another is not applied.
 func TestRuntimeConfigCannotChangeTheProject(t *testing.T) {
