@@ -704,8 +704,9 @@ func (em *EnclaveManager) sync() error {
 				return true
 			}
 
-			// If the repo has changed, display a warning.
-			if model.Repo != configModel.Repo {
+			// A repo the release pins must be repeated as is. A model pinned
+			// by its project alone ignores the repo a runtime config names.
+			if model.Repo != "" && model.Repo != configModel.Repo {
 				log.Errorf("repo changed for model %s: %s -> %s. Publish a new release and update this router if you want the change to take effect.", modelName, model.Repo, configModel.Repo)
 				return true
 			}
