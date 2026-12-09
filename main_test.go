@@ -1043,6 +1043,20 @@ func TestEmbeddedQwenEmbeddingTrustAnchor(t *testing.T) {
 	}
 }
 
+// A model launched from the config registry is trusted through its project
+// alone: a repo beside it would also admit enclaves launched from that repo.
+func TestEmbeddedConfigPinsNoRepoBesideAProject(t *testing.T) {
+	cfg, err := config.FromBytes(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, model := range cfg.Models {
+		if model.Project != "" && model.Repo != "" {
+			t.Errorf("model %q pins the repo %q beside its project", name, model.Repo)
+		}
+	}
+}
+
 // A release starts from the embedded config, and does not start if a model in
 // it names no trust anchor.
 func TestEmbeddedConfigNamesATrustAnchorForEveryModel(t *testing.T) {
