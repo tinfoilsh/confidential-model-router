@@ -396,3 +396,92 @@ func TestTierPoliciesKeepIndependentQueueRecovery(t *testing.T) {
 		t.Fatal("removed policies retained hysteresis state")
 	}
 }
+
+func TestSelectionPrefersFasterReplicas(t *testing.T) {
+	const (
+		draws = 6000
+		fast  = 10 * time.Millisecond
+		slow  = fast + 5*fasterReplicaMargin
+	)
+	type share struct{ min, max float64 }
+	always := share{1, 1}
+	for _, tc := range []struct {
+		name string
+		// polls lists each host's poll round trips; a host without any has no measurement.
+		polls      map[string][]time.Duration
+		order      []string
+		overloaded string
+		busier     string
+		want       map[string]share
+	}{
+		{
+			name:  "faster replicas serve more and the slowest still serves",
+			polls: map[string][]time.Duration{"fast": {fast}, "near": {fast + fasterReplicaMargin/2}, "slow": {slow}},
+			want:  map[string]share{"fast": {0.38, 0.51}, "near": {0.38, 0.51}, "slow": {0.05, 0.18}},
+		},
+		{
+			name:  "unmeasured replica keeps an even share",
+			polls: map[string][]time.Duration{"fast": {fast}, "slow": {slow}, "new": nil},
+			want:  map[string]share{"fast": {0.38, 0.51}, "slow": {0.16, 0.28}, "new": {0.28, 0.39}},
+		},
+		{
+			name:  "one slow poll does not shift requests",
+			polls: map[string][]time.Duration{"steady": {fast}, "spiked": {fast, slow}},
+			want:  map[string]share{"steady": {0.44, 0.56}, "spiked": {0.44, 0.56}},
+		},
+		{
+			name:   "a faster replica with more requests in flight is not preferred",
+			polls:  map[string][]time.Duration{"fast": {fast}, "slow": {slow}},
+			busier: "fast",
+			want:   map[string]share{"fast": {0.44, 0.56}, "slow": {0.44, 0.56}},
+		},
+		{
+			name:  "cache affinity outranks speed",
+			polls: map[string][]time.Duration{"fast": {fast}, "slow": {slow}},
+			order: []string{"slow"},
+			want:  map[string]share{"slow": always},
+		},
+		{
+			name:       "load tier outranks speed",
+			polls:      map[string][]time.Duration{"fast": {fast}, "slow": {slow}},
+			overloaded: "fast",
+			want:       map[string]share{"slow": always},
+		},
+		{
+			name:  "single replica",
+			polls: map[string][]time.Duration{"slow": {slow}},
+			want:  map[string]share{"slow": always},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hosts := make([]string, 0, len(tc.polls))
+			for host := range tc.polls {
+				hosts = append(hosts, host)
+			}
+			m := newTestModel(hosts...)
+			for host, polls := range tc.polls {
+				for _, roundTrip := range polls {
+					m.Enclaves[host].metrics.observeRoundTrip(roundTrip)
+				}
+			}
+			if tc.overloaded != "" {
+				observe(m.Enclaves[tc.overloaded].metrics, testQueueLimit)
+			}
+			if tc.busier != "" {
+				m.Enclaves[tc.busier].inflight.Add(1)
+			}
+			served := make(map[string]int)
+			for range draws {
+				selected, _, _, _, _ := m.SelectServing(tc.order, true, nil, nil, m.Overload)
+				selected.ReleaseDispatch()
+				served[selected.host]++
+			}
+			for _, host := range hosts {
+				got, want := float64(served[host])/draws, tc.want[host]
+				if got < want.min || got > want.max {
+					t.Errorf("%s served %.3f of requests, want %.2f to %.2f", host, got, want.min, want.max)
+				}
+			}
+		})
+	}
+}

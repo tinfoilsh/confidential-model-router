@@ -129,3 +129,56 @@ func TestScrapeQueueRecovery(t *testing.T) {
 		}
 	}
 }
+
+// The poll's own round trip is the speed measurement: without cache affinity
+// a replica that answers it later serves fewer requests.
+func TestPollRoundTripSteersSelection(t *testing.T) {
+	const (
+		draws = 2000
+		delay = 10 * fasterReplicaMargin
+		// The slow replica serves the quarter of requests that draw it twice.
+		minQuickShare = 0.65
+	)
+	serve := func(delay time.Duration) (*httptest.Server, string) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(delay)
+			fmt.Fprintf(w, "%s 0\n", waitingMetricName)
+		}))
+		t.Cleanup(server.Close)
+		return server, strings.TrimPrefix(server.URL, "https://")
+	}
+	quick, quickHost := serve(0)
+	slow, slowHost := serve(delay)
+	model := newTestModel(quickHost, slowHost)
+	for host, server := range map[string]*httptest.Server{quickHost: quick, slowHost: slow} {
+		metrics := model.Enclaves[host].metrics
+		metrics.client = server.Client()
+		metrics.scrape(t.Context())
+	}
+	slowMetrics := model.Enclaves[slowHost].metrics
+	if roundTrip, ok := slowMetrics.smoothedRoundTrip(); !ok || roundTrip < delay {
+		t.Fatalf("round trip=%v measured=%v, want at least the poll's %v", roundTrip, ok, delay)
+	}
+	served := 0
+	for range draws {
+		selected, _, _, _, _ := model.SelectServing(nil, true, nil, nil, model.Overload)
+		selected.ReleaseDispatch()
+		if selected.host == quickHost {
+			served++
+		}
+	}
+	if share := float64(served) / draws; share < minQuickShare {
+		t.Fatalf("the quicker replica served %.3f of requests, want at least %.2f", share, minQuickShare)
+	}
+
+	counts, _ := slowMetrics.latestSample()
+	slowMetrics.updateLatest(counts, time.Now().Add(-sampleStalenessLimit-time.Second))
+	if _, ok := slowMetrics.smoothedRoundTrip(); ok {
+		t.Fatal("a stale poll still counts as a measurement")
+	}
+	slowMetrics.configurePolicies(nil, nil)
+	observe(slowMetrics, 0)
+	if _, ok := slowMetrics.smoothedRoundTrip(); ok {
+		t.Fatal("a measurement outlived its polling")
+	}
+}
