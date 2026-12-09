@@ -36,6 +36,9 @@ type Enclave struct {
 	// a live load signal, unlike the polled queue depth, which can be up
 	// to sampleStalenessLimit stale when scrapes fail.
 	inflight atomic.Int64
+
+	// stopKeepAlive ends the keep-alive requests; nil when none were started.
+	stopKeepAlive func()
 }
 
 type Model struct {
@@ -319,6 +322,7 @@ func (em *EnclaveManager) addEnclave(modelName, host string) (err error) {
 		}
 		model.installEnclaveLocked(host, enclave)
 		enclave.updateOverloadConfig(model.overloadForHostLocked(host), model.spillPoliciesLocked(host))
+		enclave.startKeepAlive()
 		CircuitBreakerState.WithLabelValues(modelName, host).Set(float64(cbClosed))
 	}
 	return nil
@@ -825,6 +829,9 @@ func (e *Enclave) shutdown() {
 	}
 	if e.metrics != nil {
 		e.metrics.shutdown()
+	}
+	if e.stopKeepAlive != nil {
+		e.stopKeepAlive()
 	}
 	if e.cb != nil {
 		e.cb.Retire()
