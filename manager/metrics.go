@@ -65,6 +65,7 @@ type enclaveMetrics struct {
 	latestCounts    requestCounts
 	latestCollected time.Time
 	queueOverloads  map[queueMarks]bool
+	roundTrip       time.Duration
 }
 
 type queueMarks struct{ trip, clear int }
@@ -135,6 +136,7 @@ func (m *enclaveMetrics) configurePolicies(native *config.OverloadConfig, polici
 	if !poll {
 		m.latestCounts = requestCounts{}
 		m.latestCollected = time.Time{}
+		m.roundTrip = 0
 		BackendQueueDepth.DeleteLabelValues(m.model, m.host)
 		BackendRunningRequests.DeleteLabelValues(m.model, m.host)
 	}
@@ -174,6 +176,7 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 
+	sent := time.Now()
 	resp, err := m.client.Do(req)
 	if err != nil {
 		log.WithFields(log.Fields{
@@ -182,6 +185,7 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 		}).Debugf("metrics poll failed: %v", err)
 		return
 	}
+	roundTrip := time.Since(sent)
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		log.WithFields(log.Fields{
@@ -226,6 +230,7 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 	}
 
 	m.updateLatest(counts, time.Now())
+	m.observeRoundTrip(roundTrip)
 }
 
 func (m *enclaveMetrics) shutdown() {
@@ -303,6 +308,35 @@ func (m *enclaveMetrics) latestSample() (requestCounts, time.Time) {
 	m.stateMu.RLock()
 	defer m.stateMu.RUnlock()
 	return m.latestCounts, m.latestCollected
+}
+
+// roundTripSmoothing is the weight of a new sample in the smoothed round
+// trip, as in TCP's round-trip estimate.
+const roundTripSmoothing = 0.125
+
+// observeRoundTrip records how long the backend took to answer a poll.
+func (m *enclaveMetrics) observeRoundTrip(sample time.Duration) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	if m.roundTrip == 0 {
+		m.roundTrip = sample
+		return
+	}
+	m.roundTrip += time.Duration(roundTripSmoothing * float64(sample-m.roundTrip))
+}
+
+// smoothedRoundTrip reports false without a fresh load sample, so a backend
+// whose polls fail has no measurement rather than an old one.
+func (m *enclaveMetrics) smoothedRoundTrip() (time.Duration, bool) {
+	if m == nil {
+		return 0, false
+	}
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	if m.roundTrip == 0 || time.Since(m.latestCollected) > sampleStalenessLimit {
+		return 0, false
+	}
+	return m.roundTrip, true
 }
 
 func (m *enclaveMetrics) queueOverloadedLocked(policy *config.OverloadConfig) bool {

@@ -190,5 +190,30 @@ func (m *Model) pickTierLocked(order []string, candidates []*Enclave) *Enclave {
 			return enclave
 		}
 	}
-	return fallback
+	return fasterOf(fallback, candidates[rand.IntN(len(candidates))])
+}
+
+// fasterReplicaMargin is how much sooner than another replica a replica must
+// answer the load poll to be preferred to it. Smaller differences are within
+// the poll's noise and not worth an uneven spread of requests.
+const fasterReplicaMargin = 20 * time.Millisecond
+
+// fasterOf returns other when it answers the load poll sooner than chosen by
+// more than fasterReplicaMargin, and chosen otherwise, including when either
+// has no fresh measurement or other has more requests in flight. Called with
+// two random candidates it shifts requests toward faster replicas without
+// starving any: a replica still serves whenever it is drawn twice.
+func fasterOf(chosen, other *Enclave) *Enclave {
+	if other.inflight.Load() > chosen.inflight.Load() {
+		return chosen
+	}
+	chosenRoundTrip, ok := chosen.metrics.smoothedRoundTrip()
+	if !ok {
+		return chosen
+	}
+	otherRoundTrip, ok := other.metrics.smoothedRoundTrip()
+	if !ok || chosenRoundTrip-otherRoundTrip <= fasterReplicaMargin {
+		return chosen
+	}
+	return other
 }
