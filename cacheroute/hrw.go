@@ -52,6 +52,19 @@ func rank(key Key, candidates []Candidate) []Candidate {
 	return ranked
 }
 
+// led moves host to the head of ranked in place and keeps the order of the
+// rest. A host that is not ranked, "" included, leaves the ranking as it is.
+func led(ranked []Candidate, host string) []Candidate {
+	i := slices.IndexFunc(ranked, func(c Candidate) bool { return c.Host == host })
+	if i <= 0 {
+		return ranked
+	}
+	lead := ranked[i]
+	copy(ranked[1:i+1], ranked[:i])
+	ranked[0] = lead
+	return ranked
+}
+
 // replicationFactor is the size of a key's warm set: roughly one replica
 // per replica's-worth of traffic, at least 1, at most the pool.
 func replicationFactor(rpm, thresholdRPM float64, poolSize int) int {
