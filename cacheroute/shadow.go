@@ -90,6 +90,14 @@ type entry struct {
 	home string
 	r    int
 
+	// moved is the replica the load cap last sent this key to, and
+	// movedSeen when the key was last routed there. Under StayAfterMove
+	// it leads the key's ranking for the retention window after that: its
+	// cache holds the key's latest requests, which the replicas the key
+	// left do not.
+	moved     string
+	movedSeen time.Time
+
 	retention time.Duration // which of Shadow.lists holds elem
 	elem      *list.Element
 }
@@ -173,7 +181,10 @@ func (s *Shadow) Decide(model string, req *Request, pool Pool, cfg Settings) (d 
 		return nil
 	}
 	ranked := rank(req.Key, pool.Candidates)
-	r := replicationFactor(s.peekRate(model, req.Key), cfg.SplitThresholdRPM, len(ranked))
+	home := ranked[0].Host
+	rpm, moved := s.peek(model, req.Key, cfg)
+	ranked = led(ranked, moved)
+	r := replicationFactor(rpm, cfg.SplitThresholdRPM, len(ranked))
 	// The demotion is metered at landing (see observe), not here: a request
 	// this decision routes can still be rejected before dispatch, and a
 	// demotion count without a landing would diverge from every other
@@ -206,7 +217,7 @@ func (s *Shadow) Decide(model string, req *Request, pool Pool, cfg Settings) (d 
 	return &Decision{
 		Order:   order,
 		pool:    pool,
-		home:    ranked[0].Host,
+		home:    home,
 		r:       r,
 		demoted: demoted,
 		elapsed: time.Since(start),
@@ -300,15 +311,17 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 	}
 }
 
-// peekRate reads a key's current request rate without recording an arrival.
-func (s *Shadow) peekRate(model string, key Key) float64 {
+// peek reads a key's current request rate and the replica that leads its
+// ranking after a move (see entry.movedTo), without recording an arrival.
+func (s *Shadow) peek(model string, key Key, cfg Settings) (rpm float64, moved string) {
 	tableKey := model + "\x00" + string(key[:])
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e := s.entries[tableKey]; e != nil {
-		return e.peekRate(s.now())
+		now := s.now()
+		return e.peekRate(now), e.movedTo(now, cfg)
 	}
-	return 0
+	return 0, ""
 }
 
 // hostIn reports whether host is one of the candidates.
@@ -379,17 +392,28 @@ func (s *Shadow) observeKeyed(model string, key Key, candidates []Candidate, act
 	e.expiry = now.Add(retentionFactor * cfg.Retention)
 
 	home := ""
+	// routed is where routing sent the key: the landing of an enforced
+	// decision, the simulated pick of a shadow pool.
+	routed := actualHost
 	if d != nil {
 		home, res.r = d.home, d.r
 		res.demoted = d.demoted
 	} else {
 		ranked := rank(key, candidates)
+		home = ranked[0].Host
+		ranked = led(ranked, e.movedTo(now, cfg))
 		res.r = replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(ranked))
 		// The cap applies to the shadow pick too, so the simulated
 		// placement distribution (PicksTotal) shows what enforcement
 		// would actually do under the same settings.
 		res.pick, res.demoted = cappedPick(ranked, res.r, cfg.MaxInflightDelta)
-		home = ranked[0].Host
+		routed = res.pick
+	}
+	switch {
+	case res.demoted:
+		e.moved, e.movedSeen = routed, now
+	case routed == e.moved:
+		e.movedSeen = now
 	}
 	s.shiftCountLocked(model, e.home, e.r, home, res.r)
 	e.home, e.r = home, res.r
@@ -512,6 +536,16 @@ func (e *entry) peekRate(now time.Time) float64 {
 	default:
 		return 0
 	}
+}
+
+// movedTo returns the replica the load cap moved the key to, where the
+// model's keys stay after a move and while that replica is still assumed
+// warm for the key, "" otherwise.
+func (e *entry) movedTo(now time.Time, cfg Settings) string {
+	if !cfg.StayAfterMove || now.Sub(e.movedSeen) > cfg.Retention {
+		return ""
+	}
+	return e.moved
 }
 
 // sweeper drains expired entries until Close.

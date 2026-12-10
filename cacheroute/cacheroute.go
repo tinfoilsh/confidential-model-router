@@ -94,6 +94,7 @@ type Settings struct {
 	MinPromptBytes    int           // eligibility floor on whole-prompt bytes
 	SplitThresholdRPM float64       // per-key rpm per replica of warm set
 	MaxInflightDelta  int           // load cap on warm picks; negative = disabled
+	StayAfterMove     bool          // a key keeps the replica the load cap moved it to
 	Secret            string        // routing secret from SetSecret; "" when none installed
 }
 
@@ -124,6 +125,7 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	if c.MaxInflightDelta != nil && *c.MaxInflightDelta >= 0 {
 		s.MaxInflightDelta = *c.MaxInflightDelta
 	}
+	s.StayAfterMove = c.StayAfterMove
 	return s
 }
 
