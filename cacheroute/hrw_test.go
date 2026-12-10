@@ -2,6 +2,7 @@ package cacheroute
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/tinfoilsh/confidential-model-router/cachesalt"
@@ -129,5 +130,24 @@ func TestLeastLoaded(t *testing.T) {
 	even := []Candidate{{Host: "home", InFlight: 1}, {Host: "second", InFlight: 1}}
 	if got := leastLoaded(even); got.Host != "home" {
 		t.Errorf("tie must favor the higher-ranked candidate, got %s", got.Host)
+	}
+}
+
+func TestLedMovesOneHostToTheHead(t *testing.T) {
+	for host, want := range map[string][]string{
+		"c":    {"c", "a", "b", "d"},
+		"d":    {"d", "a", "b", "c"},
+		"a":    {"a", "b", "c", "d"},
+		"":     {"a", "b", "c", "d"},
+		"gone": {"a", "b", "c", "d"},
+	} {
+		ranked := led(hosts("a", "b", "c", "d"), host)
+		got := make([]string, len(ranked))
+		for i, c := range ranked {
+			got[i] = c.Host
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("led(%q) = %v, want %v", host, got, want)
+		}
 	}
 }

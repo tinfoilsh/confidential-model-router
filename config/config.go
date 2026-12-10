@@ -31,6 +31,11 @@ type CacheRouteConfig struct {
 	// omitted or negative disables the cap. A pointer so 0 and omitted
 	// stay distinguishable.
 	MaxInflightDelta *int `yaml:"max_inflight_delta,omitempty"`
+	// StayAfterMove keeps a key on the replica the load cap moved it to,
+	// for as long as that replica stays within the cap and the key keeps
+	// arriving, instead of sending it back to its home. Each router
+	// instance remembers its own moves only.
+	StayAfterMove bool `yaml:"stay_after_move,omitempty"`
 }
 
 // ReservationConfig dedicates a subset of a model's enclaves to the listed
