@@ -69,35 +69,44 @@ func cacheSaltIdentity(apiKey string) string {
 // classifies only; downstream model and tool shims verify the token before
 // serving inference (see cacheSaltIdentity).
 func jwtSubject(s string) string {
+	return accessTokenClaims(s).Sub
+}
+
+type routingClaims struct {
+	Sub     string `json:"sub"`
+	Plan    string `json:"plan"`
+	Billing string `json:"billing"`
+}
+
+// Only use unverified claims for classification that cannot grant privileges.
+func accessTokenClaims(s string) routingClaims {
 	parts := strings.Split(s, ".")
 	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-		return ""
+		return routingClaims{}
 	}
 	if signature, err := base64.RawURLEncoding.DecodeString(parts[2]); err != nil || len(signature) == 0 {
-		return ""
+		return routingClaims{}
 	}
 	header, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return ""
+		return routingClaims{}
 	}
 	var metadata struct {
 		Type string `json:"typ"`
 	}
 	if json.Unmarshal(header, &metadata) != nil ||
 		strings.TrimPrefix(strings.ToLower(metadata.Type), "application/") != "at+jwt" {
-		return ""
+		return routingClaims{}
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return ""
+		return routingClaims{}
 	}
-	var claims struct {
-		Sub string `json:"sub"`
-	}
+	var claims routingClaims
 	if err := json.Unmarshal(payload, &claims); err != nil {
-		return ""
+		return routingClaims{}
 	}
-	return claims.Sub
+	return claims
 }
 
 func limitRequestBody(w http.ResponseWriter, r *http.Request) bool {
@@ -940,7 +949,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					tw := http.ResponseWriter(w)
 					toolServed := false
 					if isStreaming && latencyMetricPaths[r.URL.Path] {
-						lw := newToolLatencyWriter(w, requestStart, modelName, priorityClass(hasConfiguredPriority))
+						lw := newToolLatencyWriter(w, requestStart, modelName, admission.priorityClass())
 						tw = lw
 						defer func() {
 							lw.aborted = !toolServed
@@ -949,7 +958,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 						}()
 					} else {
 						defer func() {
-							observeRequestDuration(r.Context(), modelName, toolRuntimeLabel, priorityClass(hasConfiguredPriority), false, 0, !toolServed, requestStart)
+							observeRequestDuration(r.Context(), modelName, toolRuntimeLabel, admission.priorityClass(), false, 0, !toolServed, requestStart)
 						}()
 					}
 					if err := toolruntime.Handle(tw, r, em, activeProfiles, body, modelName, routerOpts); err != nil {
@@ -1119,7 +1128,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 
 		// Per-request token counts surface only in the proxy's usage
 		// handler; carry the labels resolved here to it.
-		usageCtx, promptUsage := manager.WithPromptUsage(manager.WithTokenMetricLabels(r.Context(), poolLabel, priorityClass(hasConfiguredPriority)))
+		usageCtx, promptUsage := manager.WithPromptUsage(manager.WithTokenMetricLabels(r.Context(), poolLabel, admission.priorityClass()))
 		r = r.WithContext(usageCtx)
 
 		// Name the resolved model for model servers that pick by header.
@@ -1142,7 +1151,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				if poolPrimary != nil {
 					manager.ReservedPoolServesTotal.WithLabelValues(modelName, poolLabel).Inc()
 				}
-				*replay = *replay.WithContext(manager.WithTokenMetricLabels(replay.Context(), poolLabel, priorityClass(hasConfiguredPriority)))
+				*replay = *replay.WithContext(manager.WithTokenMetricLabels(replay.Context(), poolLabel, admission.priorityClass()))
 				if lw != nil {
 					lw.enclave, lw.pool, lw.start = next.String(), poolLabel, time.Now()
 					initNoFirstTokenSeries(modelName, lw.enclave, lw.pool, lw.class)
@@ -1158,7 +1167,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		}
 
 		if isStreaming && latencyMetricPaths[r.URL.Path] {
-			lw = newLatencyWriter(w, requestStart, modelName, enclave.String(), poolLabel, priorityClass(hasConfiguredPriority))
+			lw = newLatencyWriter(w, requestStart, modelName, enclave.String(), poolLabel, admission.priorityClass())
 			lw.promptUsage = promptUsage
 			// finish must run via defer: a backend that dies mid-stream
 			// unwinds ServeHTTP with http.ErrAbortHandler, and that request
@@ -1183,7 +1192,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		}
 		served := false
 		defer func() {
-			observeRequestDuration(r.Context(), modelName, poolLabel, priorityClass(hasConfiguredPriority), false, 0, !served, requestStart)
+			observeRequestDuration(r.Context(), modelName, poolLabel, admission.priorityClass(), false, 0, !served, requestStart)
 		}()
 		serve(w)
 		served = true
