@@ -47,12 +47,11 @@ func TestMaxDispatchUsesReservationAndReleasesRejectedPrompt(t *testing.T) {
 	}), "", false)
 	flush := manager.EnableBillingForTest(em)
 	token := accessTokenForTest(`{"typ":"at+jwt"}`, `{"sub":"user","plan":"max"}`)
-	for _, body := range []string{
-		`{"model":"gpt-oss-120b","messages":[],"n":2}`,
-		`{"model":"gpt-oss-120b","messages":[],"priority":-1}`,
-	} {
+	for _, count := range []string{"2", "1"} {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, admissionRequest("/v1/chat/completions", body, token))
+		req := admissionRequest("/v1/chat/completions", `{"model":"gpt-oss-120b","messages":[],"priority":-1}`, token)
+		req.Header.Set(manager.CompletionCountRequestHeader, count)
+		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("unexpected response %d", rec.Code)
 		}

@@ -40,5 +40,8 @@ func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
 		if status == http.StatusTooManyRequests && (w.Code != status || w.Header().Get("Retry-After") != "30") {
 			t.Fatal("lost retry information")
 		}
+		if status == http.StatusInternalServerError && w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("unavailable reservation returned HTTP %d", w.Code)
+		}
 	}
 }

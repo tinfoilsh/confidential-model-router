@@ -25,7 +25,7 @@ const (
 // Local function tools still run in the caller and need only one pass.
 func boundMaxGeneration(path string, body map[string]any, tools bool) bool {
 	for _, field := range []string{"n", "best_of"} {
-		if value := body[field]; value != nil && value != json.Number("1") {
+		if value := body[field]; value != nil && value != json.Number("1") && value != int64(1) {
 			return false
 		}
 	}
