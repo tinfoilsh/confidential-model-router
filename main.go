@@ -889,6 +889,15 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					return
 				}
 				admission.applyPriority(r.Header, body, r.URL.Path, modelName)
+				if admission.includedMax {
+					if !boundMaxGeneration(r.URL.Path, body, len(activeProfiles) > 0) {
+						writeError(w, manager.ErrInvalidRequest.WithMessage("Max supports a single prompt and completion per request."))
+						return
+					}
+					if len(activeProfiles) > 0 && !routeContextClient.reserveMax(w, r, modelName, true) {
+						return
+					}
+				}
 				// The tool loop copies these headers for its own model requests.
 				r.Header.Set(manager.ModelRequestHeader, modelName)
 
@@ -1103,6 +1112,10 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			return
 		}
 
+		if admission.includedMax && !routeContextClient.reserveMax(w, r, modelName, false) {
+			probeClaim.Abort()
+			return
+		}
 		log.Debugf("%s serving request\n", enclave)
 
 		// Everything between arrival and here — body handling, route-context
