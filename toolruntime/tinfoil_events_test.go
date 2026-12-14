@@ -47,7 +47,7 @@ func TestTinfoilEventsEnabledHeaderParsing(t *testing.T) {
 // callers depend on (id, status, action) plus the tinfoil-specific
 // reason when present.
 func TestTinfoilEventMarkerShape(t *testing.T) {
-	marker := tinfoilEventMarker("ws_1", "in_progress", map[string]any{"type": "search", "query": "q"}, "", nil, nil)
+	marker := tinfoilEventMarker("ws_1", "in_progress", map[string]any{"type": "search", "query": "q"}, "", nil, nil, nil)
 	if !strings.HasPrefix(marker, "\n"+tinfoilEventOpenTag) {
 		t.Fatalf("marker must start on its own line with %q: got %q", tinfoilEventOpenTag, marker)
 	}
@@ -83,7 +83,7 @@ func TestTinfoilEventMarkerShape(t *testing.T) {
 // surface upstream error context without the field polluting every
 // success marker.
 func TestTinfoilEventMarkerIncludesReason(t *testing.T) {
-	marker := tinfoilEventMarker("ws_1", "failed", map[string]any{"type": "search"}, "upstream_timeout", nil, nil)
+	marker := tinfoilEventMarker("ws_1", "failed", map[string]any{"type": "search"}, "upstream_timeout", nil, nil, nil)
 	payload := strings.TrimSuffix(strings.TrimPrefix(marker, "\n"+tinfoilEventOpenTag), tinfoilEventCloseTag+"\n")
 	var decoded map[string]any
 	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
@@ -110,7 +110,7 @@ func TestTinfoilEventMarkerIncludesPII(t *testing.T) {
 		redactedQuery: "hiking trails",
 		redactions:    []piiRedaction{{kind: "private_email", start: 0, end: 16}},
 	}
-	marker := tinfoilEventMarker("ws_1", "completed", map[string]any{"type": "search", "query": "john@example.com hiking trails"}, "", nil, pii)
+	marker := tinfoilEventMarker("ws_1", "completed", map[string]any{"type": "search", "query": "john@example.com hiking trails"}, "", nil, pii, nil)
 	payload := strings.TrimSuffix(strings.TrimPrefix(marker, "\n"+tinfoilEventOpenTag), tinfoilEventCloseTag+"\n")
 	var decoded map[string]any
 	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
@@ -201,7 +201,7 @@ func TestTinfoilEventMarkerEmbedsSources(t *testing.T) {
 		{url: "https://one.example", title: "One"},
 		{url: "https://two.example", title: "Two"},
 	}
-	marker := tinfoilEventMarker("ws_1", "completed", map[string]any{"type": "search", "query": "q"}, "", sources, nil)
+	marker := tinfoilEventMarker("ws_1", "completed", map[string]any{"type": "search", "query": "q"}, "", sources, nil, nil)
 	payload := strings.TrimSuffix(strings.TrimPrefix(marker, "\n"+tinfoilEventOpenTag), tinfoilEventCloseTag+"\n")
 	var decoded map[string]any
 	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
@@ -225,7 +225,7 @@ func TestTinfoilEventMarkerEmbedsSources(t *testing.T) {
 // happy-path marker bytes stay minimal and existing snapshots continue
 // to round-trip.
 func TestTinfoilEventMarkerOmitsSourcesWhenEmpty(t *testing.T) {
-	marker := tinfoilEventMarker("ws_1", "completed", map[string]any{"type": "search"}, "", nil, nil)
+	marker := tinfoilEventMarker("ws_1", "completed", map[string]any{"type": "search"}, "", nil, nil, nil)
 	payload := strings.TrimSuffix(strings.TrimPrefix(marker, "\n"+tinfoilEventOpenTag), tinfoilEventCloseTag+"\n")
 	var decoded map[string]any
 	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {

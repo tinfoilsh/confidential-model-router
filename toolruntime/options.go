@@ -12,8 +12,12 @@ import (
 // in via RouterOptions at the MCP boundary, so the upstream model never sees
 // these fields but the MCP servers still get the caller's preferences.
 const (
-	fieldWebSearchOptions = "web_search_options"
-	fieldPIICheckOptions  = "pii_check_options"
+	fieldWebSearchOptions            = "web_search_options"
+	fieldPIICheckOptions             = "pii_check_options"
+	fieldPromptInjectionCheckOptions = "prompt_injection_check_options"
+	fieldFailClosed                  = "fail_closed"
+	fieldMaxFetchChars               = "max_fetch_chars"
+	noFetchCharsLimit                = -1
 )
 
 // WebSearchOptions wraps the caller's web_search_options block so it
@@ -30,9 +34,16 @@ type WebSearchOptions struct {
 // contents are reserved for future per-request tuning.
 type PIICheckOptions struct{}
 
+// PromptInjectionCheckOptions carries caller-supplied tuning for
+// prompt-injection screening on web search and fetch calls.
+type PromptInjectionCheckOptions struct {
+	FailClosed *bool
+}
+
 type RouterOptions struct {
-	WebSearch *WebSearchOptions
-	PIICheck  *PIICheckOptions
+	WebSearch            *WebSearchOptions
+	PIICheck             *PIICheckOptions
+	PromptInjectionCheck *PromptInjectionCheckOptions
 }
 
 // ExtractRouterOptions pulls every router-only options field off the
@@ -52,6 +63,9 @@ func ExtractRouterOptions(body map[string]any) (*RouterOptions, error) {
 		if err := validateExternalWebAccess(ws, fieldWebSearchOptions); err != nil {
 			return nil, err
 		}
+		if err := validateMaxFetchChars(ws, fieldWebSearchOptions); err != nil {
+			return nil, err
+		}
 		opts.WebSearch = &WebSearchOptions{Raw: ws}
 		delete(body, fieldWebSearchOptions)
 	}
@@ -65,7 +79,35 @@ func ExtractRouterOptions(body map[string]any) (*RouterOptions, error) {
 		delete(body, fieldPIICheckOptions)
 	}
 
+	if raw, ok := body[fieldPromptInjectionCheckOptions]; ok {
+		piOpts, err := parsePromptInjectionCheckOptions(raw)
+		if err != nil {
+			return nil, err
+		}
+		opts.PromptInjectionCheck = piOpts
+		delete(body, fieldPromptInjectionCheckOptions)
+	}
+
 	return opts, nil
+}
+
+func parsePromptInjectionCheckOptions(raw any) (*PromptInjectionCheckOptions, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	block, ok := raw.(map[string]any)
+	if !ok {
+		return nil, optionsParamError(fieldPromptInjectionCheckOptions, "must be an object")
+	}
+	parsed := &PromptInjectionCheckOptions{}
+	if fcRaw, present := block[fieldFailClosed]; present && fcRaw != nil {
+		fc, ok := fcRaw.(bool)
+		if !ok {
+			return nil, optionsParamError(fieldPromptInjectionCheckOptions+"."+fieldFailClosed, "must be a boolean")
+		}
+		parsed.FailClosed = &fc
+	}
+	return parsed, nil
 }
 
 // optionsParamError returns a 400 invalid_request_error for a router-only
@@ -87,6 +129,23 @@ func validateExternalWebAccess(settings map[string]any, param string) error {
 	return nil
 }
 
+func validateMaxFetchChars(settings map[string]any, param string) error {
+	raw := settings[fieldMaxFetchChars]
+	if raw == nil {
+		return nil
+	}
+	const detail = "must be a positive integer or -1 for no limit"
+	switch raw.(type) {
+	case string, bool:
+		return optionsParamError(param+"."+fieldMaxFetchChars, detail)
+	}
+	n, ok := intValue(raw)
+	if !ok || (n < 1 && n != noFetchCharsLimit) {
+		return optionsParamError(param+"."+fieldMaxFetchChars, detail)
+	}
+	return nil
+}
+
 // validateWebSearchTools applies validateExternalWebAccess to every
 // Responses web_search tool entry.
 func validateWebSearchTools(body map[string]any) error {
@@ -97,7 +156,11 @@ func validateWebSearchTools(body map[string]any) error {
 		if stringValue(tool["type"]) != toolType {
 			continue
 		}
-		if err := validateExternalWebAccess(tool, fmt.Sprintf("tools[%d]", i)); err != nil {
+		param := fmt.Sprintf("tools[%d]", i)
+		if err := validateExternalWebAccess(tool, param); err != nil {
+			return err
+		}
+		if err := validateMaxFetchChars(tool, param); err != nil {
 			return err
 		}
 	}

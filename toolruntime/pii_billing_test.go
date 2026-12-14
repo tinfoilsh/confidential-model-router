@@ -67,7 +67,7 @@ func TestMCPErrorReceiptSurvivesBothRouterPaths(t *testing.T) {
 	streamer, _ := newTestResponsesStreamerForSpecEvents(t)
 	streamLog := &toolCallLog{}
 	resolveStreamingRouterToolCall(ctx, call, webSearchOptions{}, nil, streamLog, func(ctx context.Context, call toolCall) (toolExecution, error) {
-		return executeToolWithProgress(ctx, registry, &citations.State{}, &responsesToolProgressEmitter{streamer: streamer}, call)
+		return executeToolWithProgress(ctx, registry, &citations.State{}, &responsesToolProgressEmitter{streamer: streamer}, call, false)
 	}, "test", "")
 	if streamLog.piiFilterCalls() != 1 || streamLog.records[0].errorReason == "" {
 		t.Fatalf("streaming lost receipt: %+v", streamLog.records)

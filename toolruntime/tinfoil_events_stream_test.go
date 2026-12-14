@@ -46,7 +46,7 @@ func TestChatStreamerEmitTinfoilEventMarkerWritesDeltaWhenEnabled(t *testing.T) 
 	streamer, rec := newTestChatStreamer(t)
 	streamer.eventFlags = tinfoilEventFlags{webSearch: true}
 
-	streamer.emitTinfoilEventMarker("ws_1", "in_progress", map[string]any{"type": "search", "query": "q"}, "", nil, nil)
+	streamer.emitTinfoilEventMarker("ws_1", "in_progress", map[string]any{"type": "search", "query": "q"}, "", nil, nil, nil)
 
 	body := rec.Body.String()
 	// Pull exactly one `data:` frame, decode it, and assert the
@@ -91,7 +91,7 @@ func TestChatStreamerEmitTinfoilEventMarkerIsNoOpWhenDisabled(t *testing.T) {
 	streamer, rec := newTestChatStreamer(t)
 	streamer.eventFlags = tinfoilEventFlags{}
 
-	streamer.emitTinfoilEventMarker("ws_1", "in_progress", map[string]any{"type": "search"}, "", nil, nil)
+	streamer.emitTinfoilEventMarker("ws_1", "in_progress", map[string]any{"type": "search"}, "", nil, nil, nil)
 
 	if body := rec.Body.String(); body != "" {
 		t.Fatalf("expected empty stream when events are disabled, got %q", body)
@@ -110,7 +110,7 @@ func TestChatStreamerEmitsSourcesOnTerminalMarker(t *testing.T) {
 		{url: "https://first.example", title: "First"},
 		{url: "https://second.example", title: "Second"},
 	}
-	streamer.emitTinfoilEventMarker("ws_1", "completed", map[string]any{"type": "search", "query": "q"}, "", sources, nil)
+	streamer.emitTinfoilEventMarker("ws_1", "completed", map[string]any{"type": "search", "query": "q"}, "", sources, nil, nil)
 
 	frame := firstSSEDataFrame(t, rec.Body.String())
 	var chunk map[string]any
@@ -194,7 +194,7 @@ func TestResponsesStreamerEmitsSpecWebSearchCallEvents(t *testing.T) {
 	streamer.emitToolCallPhase("response.web_search_call.in_progress", "ws_1", idx)
 	streamer.emitToolCallPhase("response.web_search_call.searching", "ws_1", idx)
 	streamer.emitToolCallPhase("response.web_search_call.completed", "ws_1", idx)
-	streamer.closeWebSearchCallItem("ws_1", idx, action, "completed", "", nil)
+	streamer.closeWebSearchCallItem("ws_1", idx, action, "completed", "", nil, nil)
 
 	body := rec.Body.String()
 	wantOrder := []string{
@@ -306,7 +306,7 @@ func TestResponsesStreamerWebSearchCallFailedOmitsCompletedEvent(t *testing.T) {
 	action := map[string]any{"type": "search", "query": "q"}
 	idx := streamer.openWebSearchCallItem("ws_1", action)
 	streamer.emitToolCallPhase("response.web_search_call.in_progress", "ws_1", idx)
-	streamer.closeWebSearchCallItem("ws_1", idx, action, "failed", "upstream_timeout", nil)
+	streamer.closeWebSearchCallItem("ws_1", idx, action, "failed", "upstream_timeout", nil, nil)
 
 	body := rec.Body.String()
 	if strings.Contains(body, "response.web_search_call.completed") {
@@ -354,7 +354,7 @@ func TestResponsesStreamerMaskedWebSearchCallCarriesTinfoilSidecar(t *testing.T)
 	}
 	idx := streamer.openWebSearchCallItem("ws_1", action)
 	streamer.emitToolCallPhase("response.web_search_call.in_progress", "ws_1", idx)
-	streamer.closeWebSearchCallItem("ws_1", idx, action, "completed", "", pii)
+	streamer.closeWebSearchCallItem("ws_1", idx, action, "completed", "", pii, nil)
 
 	body := rec.Body.String()
 	var terminalItem map[string]any
@@ -411,7 +411,7 @@ func TestResponsesStreamerSuccessfulWebSearchCallOmitsTinfoilSidecar(t *testing.
 
 	action := map[string]any{"type": "search", "query": "q"}
 	idx := streamer.openWebSearchCallItem("ws_1", action)
-	streamer.closeWebSearchCallItem("ws_1", idx, action, "completed", "", nil)
+	streamer.closeWebSearchCallItem("ws_1", idx, action, "completed", "", nil, nil)
 
 	body := rec.Body.String()
 	for _, line := range strings.Split(body, "\n") {
