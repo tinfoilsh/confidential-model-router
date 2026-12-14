@@ -65,6 +65,12 @@ type tokenLabelsKey struct{}
 
 type tokenLabels struct{ pool, priority string }
 
+type maxReservationKey struct{}
+
+func WithMaxReservation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, maxReservationKey{}, true)
+}
+
 // WithTokenMetricLabels attaches the labels used on the per-request token
 // histograms. Requests dispatched without them (tool-loop internals,
 // websocket sessions) are not observed.
@@ -371,6 +377,14 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 		// encoded body cannot be inspected without decoding it first;
 		// those are forwarded as-is.
 		if resp.StatusCode >= http.StatusBadRequest && !streaming && resp.Header.Get("Content-Encoding") == "" {
+			if billingCollector != nil && resp.StatusCode < http.StatusInternalServerError && req.Context().Value(maxReservationKey{}) == true {
+				// A rejected prompt used no inference. Settle its hold without
+				// treating an interrupted or unreported generation as free.
+				billingCollector.AddEvent(billing.Event{
+					Timestamp: time.Now(), APIKey: apiKey, Model: modelName, RequestID: requestID,
+					RequestPath: requestPath, Enclave: host, Rejected: true,
+				})
+			}
 			normalizeUpstreamErrorResponse(resp, modelName, host)
 			return nil
 		}

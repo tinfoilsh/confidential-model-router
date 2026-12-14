@@ -1112,9 +1112,12 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			return
 		}
 
-		if admission.includedMax && !routeContextClient.reserveMax(w, r, modelName, false) {
-			probeClaim.Abort()
-			return
+		if admission.includedMax {
+			if !routeContextClient.reserveMax(w, r, modelName, false) {
+				probeClaim.Abort()
+				return
+			}
+			r = r.WithContext(manager.WithMaxReservation(r.Context()))
 		}
 		log.Debugf("%s serving request\n", enclave)
 
