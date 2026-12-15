@@ -118,13 +118,136 @@ func piiBillingFromStructured(name string, structured any, callErr error) servic
 // them. resultURLs is the same list in URL-only form kept for the
 // Responses API `action.sources` shape.
 type toolCallRecord struct {
-	name          string
-	arguments     map[string]any
-	resultURLs    []string
-	resultSources []toolCallSource
-	errorReason   string
-	pii           *piiCheckResult
-	piiBilling    serviceBilling
+	name            string
+	arguments       map[string]any
+	resultURLs      []string
+	resultSources   []toolCallSource
+	errorReason     string
+	pii             *piiCheckResult
+	piiBilling      serviceBilling
+	promptInjection *promptInjectionResult
+	fetchOutcomes   map[string]fetchURLOutcome
+}
+
+const (
+	injectionErrorCodeUnavailable = "injection_check_unavailable"
+	injectionErrorCodeBlocked     = "prompt_injection_blocked"
+	injectionStatusPassed         = "passed"
+	injectionStatusPartial        = "partial"
+	injectionStatusBlocked        = "blocked"
+	injectionStatusUnchecked      = "unchecked"
+	injectionStatusUnavailable    = "unavailable"
+	injectionStatusDisabled       = "disabled"
+)
+
+type promptInjectionResult struct {
+	status    string
+	hasCounts bool
+	passed    int
+	blocked   int
+	unchecked int
+}
+
+type fetchURLOutcome struct {
+	url             string
+	status          string
+	errorCode       string
+	promptInjection *promptInjectionResult
+}
+
+func promptInjectionFromStructured(structured any) *promptInjectionResult {
+	content, _ := structured.(map[string]any)
+	raw, _ := content["prompt_injection"].(map[string]any)
+	if raw == nil {
+		return nil
+	}
+	status := strings.TrimSpace(stringValue(raw["status"]))
+	if status == "" {
+		return nil
+	}
+	result := &promptInjectionResult{status: status}
+	passed, hasPassed := intValue(raw["passed"])
+	blocked, hasBlocked := intValue(raw["blocked"])
+	unchecked, hasUnchecked := intValue(raw["unchecked"])
+	if hasPassed || hasBlocked || hasUnchecked {
+		result.hasCounts = true
+		result.passed = passed
+		result.blocked = blocked
+		result.unchecked = unchecked
+	}
+	return result
+}
+
+func structuredErrorCode(structured any) string {
+	content, _ := structured.(map[string]any)
+	return strings.TrimSpace(stringValue(content["error_code"]))
+}
+
+func fetchURLOutcomesFromStructured(structured any) map[string]fetchURLOutcome {
+	content, _ := structured.(map[string]any)
+	rawResults, _ := content["results"].([]any)
+	if len(rawResults) == 0 {
+		return nil
+	}
+	outcomes := make(map[string]fetchURLOutcome, len(rawResults))
+	for _, raw := range rawResults {
+		entry, _ := raw.(map[string]any)
+		if entry == nil {
+			continue
+		}
+		u := strings.TrimSpace(stringValue(entry["url"]))
+		if u == "" {
+			continue
+		}
+		status := strings.TrimSpace(stringValue(entry["status"]))
+		if status != "completed" {
+			status = "failed"
+		}
+		check := strings.TrimSpace(stringValue(entry["injection_check"]))
+		outcome := fetchURLOutcome{
+			url:    u,
+			status: status,
+		}
+		if check != "" {
+			outcome.promptInjection = &promptInjectionResult{status: check}
+		}
+		if status == "failed" {
+			if check == injectionStatusBlocked {
+				outcome.errorCode = injectionErrorCodeBlocked
+			} else {
+				outcome.errorCode = publicToolErrorReasonString
+			}
+		}
+		outcomes[u] = outcome
+	}
+	if len(outcomes) == 0 {
+		return nil
+	}
+	return outcomes
+}
+
+func encodePromptInjectionResult(pi *promptInjectionResult) map[string]any {
+	if pi == nil || pi.status == "" {
+		return nil
+	}
+	encoded := map[string]any{"status": pi.status}
+	if pi.hasCounts {
+		encoded["passed"] = pi.passed
+		encoded["blocked"] = pi.blocked
+		encoded["unchecked"] = pi.unchecked
+	}
+	return encoded
+}
+
+func publicToolFailureMetadata(toolName string, structured any, err error) (string, *promptInjectionResult) {
+	if err == nil {
+		return "", nil
+	}
+	if structuredErrorCode(structured) == injectionErrorCodeUnavailable {
+		debugLogf("toolruntime: %s tool call failed closed: %v", toolName, err)
+		return injectionErrorCodeUnavailable, &promptInjectionResult{status: injectionStatusUnavailable}
+	}
+	return publicToolErrorReason(toolName, err), nil
 }
 
 // piiCheckResult mirrors the PII metadata the websearch server attaches to
@@ -385,7 +508,7 @@ func tinfoilEventsEnabled(h http.Header) bool {
 // When pii is non-nil the payload gains a `pii` object describing the
 // websearch server's masking of the query for this call (see
 // piiCheckResult). It is only present on terminal search markers.
-func tinfoilEventMarker(id, status string, action map[string]any, reason string, sources []toolCallSource, pii *piiCheckResult) string {
+func tinfoilEventMarker(id, status string, action map[string]any, reason string, sources []toolCallSource, pii *piiCheckResult, promptInjection *promptInjectionResult) string {
 	payload := map[string]any{
 		"type":    tinfoilEventPayloadType,
 		"item_id": id,
@@ -400,6 +523,9 @@ func tinfoilEventMarker(id, status string, action map[string]any, reason string,
 	}
 	if encoded := encodePIICheckResult(pii); encoded != nil {
 		payload["pii"] = encoded
+	}
+	if encoded := encodePromptInjectionResult(promptInjection); encoded != nil {
+		payload["prompt_injection"] = encoded
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -455,10 +581,10 @@ func tinfoilEventMarkersForRecords(records []toolCallRecord) string {
 	}
 	var builder strings.Builder
 	status := func(record toolCallRecord) string { return statusForRecord(record) }
-	writePair := func(action map[string]any, s, reason string, sources []toolCallSource, pii *piiCheckResult) {
+	writePair := func(action map[string]any, s, reason string, sources []toolCallSource, pii *piiCheckResult, promptInjection *promptInjectionResult) {
 		id := "ws_" + uuid.NewString()
-		builder.WriteString(tinfoilEventMarker(id, "in_progress", action, "", nil, nil))
-		builder.WriteString(tinfoilEventMarker(id, s, action, reason, sources, pii))
+		builder.WriteString(tinfoilEventMarker(id, "in_progress", action, "", nil, nil, nil))
+		builder.WriteString(tinfoilEventMarker(id, s, action, reason, sources, pii, promptInjection))
 	}
 	for _, record := range records {
 		switch {
@@ -467,7 +593,7 @@ func tinfoilEventMarkersForRecords(records []toolCallRecord) string {
 			if query := stringValue(record.arguments["query"]); query != "" {
 				action["query"] = query
 			}
-			writePair(action, status(record), record.errorReason, record.resultSources, record.pii)
+			writePair(action, status(record), record.errorReason, record.resultSources, record.pii, record.promptInjection)
 		case isRouterFetchToolName(record.name):
 			urls := fetchArgumentURLs(record.arguments)
 			if len(urls) == 0 {
@@ -475,11 +601,26 @@ func tinfoilEventMarkersForRecords(records []toolCallRecord) string {
 			}
 			for _, url := range urls {
 				action := map[string]any{"type": "open_page", "url": url}
-				writePair(action, status(record), record.errorReason, sourcesForURL(record.resultSources, url), nil)
+				urlStatus, urlReason, urlPI := fetchURLRecordState(record, url)
+				var urlSources []toolCallSource
+				if urlStatus == "completed" {
+					urlSources = sourcesForURL(record.resultSources, url)
+				}
+				writePair(action, urlStatus, urlReason, urlSources, nil, urlPI)
 			}
 		}
 	}
 	return builder.String()
+}
+
+func fetchURLRecordState(record toolCallRecord, url string) (status, reason string, pi *promptInjectionResult) {
+	if record.errorReason != "" {
+		return "failed", record.errorReason, record.promptInjection
+	}
+	if outcome, ok := record.fetchOutcomes[url]; ok {
+		return outcome.status, outcome.errorCode, outcome.promptInjection
+	}
+	return "completed", "", nil
 }
 
 // isWebSearchTool reports whether the named tool belongs to the web
@@ -544,12 +685,15 @@ func toActionSources(results []toolCallSource) []any {
 //     actually searched, and the removed spans as offsets into the
 //     original query. Present only when the server reports the check
 //     ran, so its absence means "no signal", not "no PII".
+//   - `prompt_injection`: the prompt-injection screening outcome for the
+//     call. Present whenever the server reports one, so its absence means
+//     the screening status is unknown.
 //
-// Returns nil when there is nothing worth surfacing (the default, happy
-// path) so the `_tinfoil` field is simply omitted from the item and the
-// serialized JSON stays minimal for successful searches.
-func tinfoilSidecar(errorCode string, pii *piiCheckResult) map[string]any {
-	if errorCode == "" && pii == nil {
+// Returns nil when there is nothing worth surfacing (no error, PII
+// report, or screening report) so the `_tinfoil` field is simply
+// omitted from the item.
+func tinfoilSidecar(errorCode string, pii *piiCheckResult, promptInjection *promptInjectionResult) map[string]any {
+	if errorCode == "" && pii == nil && promptInjection == nil {
 		return nil
 	}
 	sidecar := map[string]any{}
@@ -559,20 +703,23 @@ func tinfoilSidecar(errorCode string, pii *piiCheckResult) map[string]any {
 	if encoded := encodePIICheckResult(pii); encoded != nil {
 		sidecar["pii"] = encoded
 	}
+	if encoded := encodePromptInjectionResult(promptInjection); encoded != nil {
+		sidecar["prompt_injection"] = encoded
+	}
 	return sidecar
 }
 
 // webSearchCallEvent builds a single web_search_call output item for the
 // non-streaming `output[]` array. Anything the spec has no slot for
 // (error codes, PII masking) rides on the `_tinfoil` sidecar.
-func webSearchCallEvent(id, status, errorCode string, action map[string]any, pii *piiCheckResult) map[string]any {
+func webSearchCallEvent(id, status, errorCode string, action map[string]any, pii *piiCheckResult, promptInjection *promptInjectionResult) map[string]any {
 	item := map[string]any{
 		"type":   "web_search_call",
 		"id":     id,
 		"status": status,
 		"action": action,
 	}
-	if sidecar := tinfoilSidecar(errorCode, pii); sidecar != nil {
+	if sidecar := tinfoilSidecar(errorCode, pii, promptInjection); sidecar != nil {
 		item["_tinfoil"] = sidecar
 	}
 	return item
@@ -608,11 +755,12 @@ func buildWebSearchCallOutputItems(records []toolCallRecord, includeActionSource
 					action["sources"] = sources
 				}
 			}
-			events = append(events, webSearchCallEvent("ws_"+uuid.NewString(), status, record.errorReason, action, record.pii))
+			events = append(events, webSearchCallEvent("ws_"+uuid.NewString(), status, record.errorReason, action, record.pii, record.promptInjection))
 		case isRouterFetchToolName(record.name):
 			for _, url := range fetchArgumentURLs(record.arguments) {
 				action := map[string]any{"type": "open_page", "url": url}
-				events = append(events, webSearchCallEvent("ws_"+uuid.NewString(), status, record.errorReason, action, nil))
+				urlStatus, urlReason, urlPI := fetchURLRecordState(record, url)
+				events = append(events, webSearchCallEvent("ws_"+uuid.NewString(), urlStatus, urlReason, action, nil, urlPI))
 			}
 		}
 	}

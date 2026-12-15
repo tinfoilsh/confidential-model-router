@@ -51,12 +51,14 @@ type webSearchOptions struct {
 	searchContextSize   string
 	contentMode         string
 	maxContentChars     int
+	maxFetchChars       *int
 	category            string
 	startPublishedDate  string
 	endPublishedDate    string
 	maxAgeHours         *int
 	piiCheck            *bool
 	injectionCheck      *bool
+	injectionFailClosed *bool
 	// includeActionSources mirrors OpenAI's documented
 	// `include: ["web_search_call.action.sources"]` request flag. When true,
 	// the synthesized web_search_call output items carry an `action.sources`
@@ -203,15 +205,25 @@ func (o webSearchOptions) disabledRouterTools() map[string]struct{} {
 	return map[string]struct{}{routerFetchToolName: {}}
 }
 
+func (o webSearchOptions) failClosed() bool {
+	return o.injectionFailClosed != nil && *o.injectionFailClosed
+}
+
 // applyToFetchArgs merges forwarded options into a `fetch` tool-call argument
 // map. Retrieval-depth, content-mode, category, and date-range knobs are
 // search-only so they are intentionally skipped here; only host-scoped filters
-// are meaningful for a URL-targeted fetch.
+// and the max_fetch_chars page length are meaningful for a URL-targeted fetch.
 func (o webSearchOptions) applyToFetchArgs(arguments map[string]any) {
 	if arguments == nil {
 		return
 	}
 	o.applyDomainFilters(arguments)
+	// The page length is the caller's to choose, never the model's.
+	if o.maxFetchChars != nil {
+		arguments["max_content_chars"] = *o.maxFetchChars
+	} else {
+		delete(arguments, "max_content_chars")
+	}
 }
 
 // applyDomainFilters makes the caller's domain filters binding on a tool
@@ -299,7 +311,9 @@ func parseChatWebSearchOptions(routerOpts *RouterOptions, body map[string]any) w
 		enabled := true
 		opts.piiCheck = &enabled
 	}
-	opts.injectionCheck = parseSafetyOptIn(body["prompt_injection_check_options"])
+	safety := parseSafetyOptIns(routerOpts, body)
+	opts.injectionCheck = safety.injection
+	opts.injectionFailClosed = safety.injectionFailClosed
 	opts.includeActionSources = parseIncludeActionSources(body)
 	return opts
 }
@@ -331,7 +345,9 @@ func parseResponsesWebSearchOptions(routerOpts *RouterOptions, body map[string]a
 			enabled := true
 			opts.piiCheck = &enabled
 		}
-		opts.injectionCheck = parseSafetyOptIn(body["prompt_injection_check_options"])
+		safety := parseSafetyOptIns(routerOpts, body)
+		opts.injectionCheck = safety.injection
+		opts.injectionFailClosed = safety.injectionFailClosed
 		opts.includeActionSources = parseIncludeActionSources(body)
 		return opts
 	}
@@ -416,8 +432,9 @@ func parseSafetyOptIn(raw any) *bool {
 // them into `X-Tinfoil-Tool-*` headers on the MCP session. A nil pointer means
 // the caller said nothing and the server should apply its own default.
 type safetyOptIns struct {
-	pii       *bool
-	injection *bool
+	pii                 *bool
+	injection           *bool
+	injectionFailClosed *bool
 }
 
 // parseSafetyOptIns pulls the caller's PII and prompt-injection opt-ins
@@ -434,7 +451,18 @@ func parseSafetyOptIns(routerOpts *RouterOptions, body map[string]any) safetyOpt
 		enabled := true
 		opts.pii = &enabled
 	}
-	opts.injection = parseSafetyOptIn(body["prompt_injection_check_options"])
+	if routerOpts != nil && routerOpts.PromptInjectionCheck != nil {
+		enabled := true
+		opts.injection = &enabled
+		opts.injectionFailClosed = routerOpts.PromptInjectionCheck.FailClosed
+	} else if raw := body[fieldPromptInjectionCheckOptions]; raw != nil {
+		opts.injection = parseSafetyOptIn(raw)
+		if block, ok := raw.(map[string]any); ok {
+			if fc, ok := block[fieldFailClosed].(bool); ok {
+				opts.injectionFailClosed = &fc
+			}
+		}
+	}
 	return opts
 }
 
@@ -511,6 +539,10 @@ func applyAdvancedSearchFields(opts *webSearchOptions, raw map[string]any) {
 	}
 	if n, ok := intValue(raw["max_content_chars"]); ok && n > 0 {
 		opts.maxContentChars = n
+	}
+	if n, ok := intValue(raw[fieldMaxFetchChars]); ok && (n > 0 || n == noFetchCharsLimit) {
+		v := n
+		opts.maxFetchChars = &v
 	}
 	if cat := strings.TrimSpace(stringValue(raw["category"])); cat != "" {
 		opts.category = cat

@@ -283,6 +283,9 @@ func toolSessionHeaders(r *http.Request, requestID, modelName string, body map[s
 	if safety.injection != nil {
 		headers.Set(toolcontext.HeaderInjectionCheck, strconv.FormatBool(*safety.injection))
 	}
+	if safety.injectionFailClosed != nil {
+		headers.Set(toolcontext.HeaderInjectionFailClosed, strconv.FormatBool(*safety.injectionFailClosed))
+	}
 	if auth := r.Header.Get("Authorization"); auth != "" {
 		headers.Set("Authorization", auth)
 	}

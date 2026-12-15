@@ -100,7 +100,7 @@ func TestStreamedFetchCarriesRawExcerptsWithoutHarmonyCursors(t *testing.T) {
 	streamer, recorder := newTestChatStreamer(t)
 	streamer.citations.Harmony = true
 	streamer.eventFlags.webSearch = true
-	execution, err := streamer.executeTool(ctx, registry, toolCall{name: routerFetchToolName, arguments: map[string]any{"urls": []any{url}}})
+	execution, err := streamer.executeTool(ctx, registry, toolCall{name: routerFetchToolName, arguments: map[string]any{"urls": []any{url}}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

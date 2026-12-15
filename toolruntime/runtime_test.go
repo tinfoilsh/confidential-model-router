@@ -893,7 +893,7 @@ func TestBuildWebSearchCallOutputItemsCarriesPIISidecar(t *testing.T) {
 // code, PII masking report) rides on a `_tinfoil` sidecar that is
 // omitted entirely on the happy path.
 func TestWebSearchCallEventMatchesOpenAISpec(t *testing.T) {
-	event := webSearchCallEvent("ws_1", "in_progress", "", map[string]any{"type": "search"}, nil)
+	event := webSearchCallEvent("ws_1", "in_progress", "", map[string]any{"type": "search"}, nil, nil)
 	if got := stringValue(event["id"]); got != "ws_1" {
 		t.Fatalf("expected id=ws_1, got %q", got)
 	}
@@ -917,7 +917,7 @@ func TestWebSearchCallEventMatchesOpenAISpec(t *testing.T) {
 // did not run" (which omits `pii` entirely).
 func TestWebSearchCallEventCheckedButUnmaskedCarriesPIISidecar(t *testing.T) {
 	pii := &piiCheckResult{redactedQuery: "hiking trails"}
-	event := webSearchCallEvent("ws_1", "completed", "", map[string]any{"type": "search"}, pii)
+	event := webSearchCallEvent("ws_1", "completed", "", map[string]any{"type": "search"}, pii, nil)
 	sidecar, _ := event["_tinfoil"].(map[string]any)
 	report, _ := sidecar["pii"].(map[string]any)
 	if report == nil {
@@ -935,7 +935,7 @@ func TestWebSearchCallEventCheckedButUnmaskedCarriesPIISidecar(t *testing.T) {
 // produces a `_tinfoil.error.code` field so clients can branch UI on
 // the specific failure reason, and nothing else rides on the sidecar.
 func TestWebSearchCallEventFailureCarriesErrorCode(t *testing.T) {
-	event := webSearchCallEvent("ws_1", "failed", "upstream_timeout", map[string]any{"type": "search"}, nil)
+	event := webSearchCallEvent("ws_1", "failed", "upstream_timeout", map[string]any{"type": "search"}, nil, nil)
 	if got := stringValue(event["status"]); got != "failed" {
 		t.Fatalf("expected envelope status=failed, got %q", got)
 	}

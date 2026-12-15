@@ -165,6 +165,7 @@ func TestExecuteRouterToolCallPreservesStructuredSearchMetadata(t *testing.T) {
 		&citations.State{NextIndex: 1},
 		&responsesToolProgressEmitter{streamer: streamer},
 		toolCall{name: routerSearchToolName, arguments: map[string]any{"query": "example"}},
+		false,
 	)
 	if err != nil {
 		t.Fatalf("executeToolWithProgress: %v", err)

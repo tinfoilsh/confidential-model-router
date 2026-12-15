@@ -261,22 +261,30 @@ func executeRouterToolCall(
 	}
 	tstart := time.Now()
 	output, structured, err := callTool(ctx, session, registry.dispatchName(call.name), call.arguments)
-	output = applyStructuredFormat(call.name, output, structured, state)
+	billing := piiBillingFromStructured(call.name, structured, err)
+	if isWebSearchTool(call.name) {
+		structured, err = enforceFailClosedMetadata(opts.failClosed(), structured, err)
+	}
 	record := toolCallRecord{
 		name:       call.name,
 		arguments:  call.arguments,
-		piiBilling: piiBillingFromStructured(call.name, structured, err),
+		piiBilling: billing,
 	}
 	if err != nil {
 		if traceID != "" {
 			debugLogf("toolruntime:%s %s tool.error name=%s elapsed=%s err=%v", traceID, tracePhase, call.name, time.Since(tstart), err)
 		}
 		output = humanizeToolArgError(call.name, err, call.arguments)
-		record.errorReason = publicToolErrorReason(call.name, err)
+		record.errorReason, record.promptInjection = publicToolFailureMetadata(call.name, structured, err)
 	} else {
+		output = applyStructuredFormat(call.name, output, structured, state)
 		record.resultSources = toolCallSourcesForResult(call.name, structured, output)
 		record.resultURLs = toolCallSourceURLs(record.resultSources)
 		record.pii = piiCheckResultFromStructured(call.name, structured)
+		record.promptInjection = promptInjectionFromStructured(structured)
+		if isRouterFetchToolName(call.name) {
+			record.fetchOutcomes = fetchURLOutcomesFromStructured(structured)
+		}
 		if traceID != "" {
 			debugLogf("toolruntime:%s %s tool.result name=%s elapsed=%s output_len=%d urls=%v preview=%q",
 				traceID, tracePhase, call.name, time.Since(tstart), len(output), record.resultURLs, debugPreview(output, 400))
