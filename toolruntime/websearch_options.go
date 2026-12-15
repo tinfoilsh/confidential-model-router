@@ -218,8 +218,11 @@ func (o webSearchOptions) applyToFetchArgs(arguments map[string]any) {
 		return
 	}
 	o.applyDomainFilters(arguments)
+	// The page length is the caller's to choose, never the model's.
 	if o.maxFetchChars != nil {
 		arguments["max_content_chars"] = *o.maxFetchChars
+	} else {
+		delete(arguments, "max_content_chars")
 	}
 }
 

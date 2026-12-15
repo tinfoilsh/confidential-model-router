@@ -162,11 +162,16 @@ func TestExtractRouterOptions_PromptInjectionCheckOptionsAndMaxFetchChars(t *tes
 		t.Fatalf("expected -1 max_fetch_chars to be accepted, got %v", err)
 	}
 
+	legacyBody := unmarshal(t, `{"prompt_injection_check_options": true}`)
+	legacyOpts, err := ExtractRouterOptions(legacyBody)
+	if err != nil || legacyOpts.PromptInjectionCheck == nil || legacyOpts.PromptInjectionCheck.FailClosed != nil {
+		t.Fatalf("a non-object opt-in must still opt in without failing closed, got %+v, %v", legacyOpts, err)
+	}
+
 	invalidCases := []struct {
 		body      string
 		wantParam string
 	}{
-		{`{"prompt_injection_check_options": "yes"}`, "prompt_injection_check_options"},
 		{`{"prompt_injection_check_options": {"fail_closed": "true"}}`, "prompt_injection_check_options.fail_closed"},
 		{`{"web_search_options": {"max_fetch_chars": 0}}`, "web_search_options.max_fetch_chars"},
 		{`{"web_search_options": {"max_fetch_chars": -2}}`, "web_search_options.max_fetch_chars"},

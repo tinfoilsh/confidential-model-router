@@ -54,6 +54,12 @@ func TestToolSessionHeaders_ForwardsInjectionFailClosed(t *testing.T) {
 	if unlimitedArgs["max_content_chars"] != -1 {
 		t.Fatalf("max_content_chars = %v, want -1", unlimitedArgs["max_content_chars"])
 	}
+
+	modelArgs := map[string]any{"urls": []any{"https://example.com"}, "max_content_chars": -1}
+	webSearchOptions{}.applyToFetchArgs(modelArgs)
+	if _, set := modelArgs["max_content_chars"]; set {
+		t.Fatalf("the model chose the page length without the caller: %v", modelArgs)
+	}
 }
 
 func connectStubMCPRegistry(t *testing.T, searchHandler, fetchHandler func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error)) *sessionRegistry {

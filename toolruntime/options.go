@@ -91,15 +91,18 @@ func ExtractRouterOptions(body map[string]any) (*RouterOptions, error) {
 	return opts, nil
 }
 
+// parsePromptInjectionCheckOptions reads prompt_injection_check_options.
+// Any non-null value opts in to screening, as it always has; only an
+// object's fail_closed is validated.
 func parsePromptInjectionCheckOptions(raw any) (*PromptInjectionCheckOptions, error) {
 	if raw == nil {
 		return nil, nil
 	}
+	parsed := &PromptInjectionCheckOptions{}
 	block, ok := raw.(map[string]any)
 	if !ok {
-		return nil, optionsParamError(fieldPromptInjectionCheckOptions, "must be an object")
+		return parsed, nil
 	}
-	parsed := &PromptInjectionCheckOptions{}
 	if fcRaw, present := block[fieldFailClosed]; present && fcRaw != nil {
 		fc, ok := fcRaw.(bool)
 		if !ok {
