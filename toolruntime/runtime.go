@@ -277,8 +277,8 @@ func toolSessionHeaders(r *http.Request, requestID, modelName string, body map[s
 	headers.Set(toolcontext.HeaderModel, modelName)
 	headers.Set(toolcontext.HeaderRoute, r.URL.Path)
 	headers.Set(toolcontext.HeaderStreaming, strconv.FormatBool(isStream(body)))
-	headers.Set(toolcontext.HeaderPIICheck, strconv.FormatBool(safety.pii))
-	headers.Set(toolcontext.HeaderInjectionCheck, strconv.FormatBool(safety.injection))
+	headers.Set(toolcontext.HeaderPIICheck, strconv.FormatBool(!safety.piiOff))
+	headers.Set(toolcontext.HeaderInjectionCheck, strconv.FormatBool(!safety.injectionOff))
 	if auth := r.Header.Get("Authorization"); auth != "" {
 		headers.Set("Authorization", auth)
 	}

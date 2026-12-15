@@ -42,6 +42,11 @@ func TestToolSessionHeaders_SendEachCheckOnOrOff(t *testing.T) {
 			}
 		})
 	}
+
+	headers, _ := toolSessionHeaders(req, "req-1", "gpt-oss-120b", map[string]any{}, safetyOptIns{})
+	if headers.Get(toolcontext.HeaderPIICheck) != "true" || headers.Get(toolcontext.HeaderInjectionCheck) != "true" {
+		t.Fatalf("unset safety opt-ins turned a check off: %v", headers)
+	}
 }
 
 func TestMaxFetchCharsIsTheCallersToSet(t *testing.T) {

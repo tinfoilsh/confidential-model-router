@@ -300,7 +300,7 @@ func parseChatWebSearchOptions(routerOpts *RouterOptions, body map[string]any) w
 			opts.excludedDomains = extractDomainListFromFilterMap(filters, "excluded_domains")
 		}
 	}
-	opts.injectionCheckOff = !parseSafetyOptIns(routerOpts, body).injection
+	opts.injectionCheckOff = parseSafetyOptIns(routerOpts, body).injectionOff
 	opts.includeActionSources = parseIncludeActionSources(body)
 	return opts
 }
@@ -328,7 +328,7 @@ func parseResponsesWebSearchOptions(routerOpts *RouterOptions, body map[string]a
 		opts.allowedDomains = extractAllowedDomains(tool["filters"])
 		opts.excludedDomains = extractExcludedDomains(tool["filters"])
 		applyAdvancedSearchFields(&opts, tool)
-		opts.injectionCheckOff = !parseSafetyOptIns(routerOpts, body).injection
+		opts.injectionCheckOff = parseSafetyOptIns(routerOpts, body).injectionOff
 		opts.includeActionSources = parseIncludeActionSources(body)
 		return opts
 	}
@@ -392,14 +392,14 @@ func stripRouterOwnedIncludes(body map[string]any) {
 	body["include"] = filtered
 }
 
-// safetyOptIns is whether the websearch server's PII and prompt-injection
-// checks run for a request, which `connectToolSession` sends as
-// `X-Tinfoil-Tool-*` headers on the MCP session. Both run unless the caller
-// turns them off, and a check that runs fails the tool call when it cannot
+// safetyOptIns is which of the websearch server's PII and prompt-injection
+// checks the caller turned off for a request, which `connectToolSession`
+// sends as `X-Tinfoil-Tool-*` headers on the MCP session. Its zero value
+// leaves both on, and a check that runs fails the tool call when it cannot
 // complete.
 type safetyOptIns struct {
-	pii       bool
-	injection bool
+	piiOff       bool
+	injectionOff bool
 }
 
 // parseSafetyOptIns reads the caller's `pii_check_options` and
@@ -418,7 +418,7 @@ func parseSafetyOptIns(routerOpts *RouterOptions, body map[string]any) safetyOpt
 	if injectionOpts == nil {
 		injectionOpts, _ = parseCheckOptions(fieldPromptInjectionCheckOptions, body[fieldPromptInjectionCheckOptions])
 	}
-	return safetyOptIns{pii: piiOpts.on(), injection: injectionOpts.on()}
+	return safetyOptIns{piiOff: !piiOpts.on(), injectionOff: !injectionOpts.on()}
 }
 
 // extractUserLocationCountry pulls the ISO 3166-1 alpha-2 country code out of
