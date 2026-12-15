@@ -47,6 +47,9 @@ models:
   deepseek-v4-1-flash:
     project: tinfoil-inference/deepseek-v4-1-flash
 
+  deepseek-v4-1-flash-1214:
+    project: tinfoil-inference/deepseek-v4-1-flash-1214
+
   kimi-k3-1-pro:
     project: tinfoil-inference/kimi-k3-1-pro
 
