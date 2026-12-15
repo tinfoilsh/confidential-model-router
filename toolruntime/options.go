@@ -50,11 +50,13 @@ type RouterOptions struct {
 // request body in place. The body afterwards is the plain OpenAI-spec
 // shape that gets forwarded to the model enclave.
 //
-// web_search_options and pii_check_options are lifted into typed
-// wrappers and the body field is stripped. The only web search setting
-// validated here is external_web_access, on web_search_options and on
-// Responses web_search tools, so a malformed opt-out of live web access
-// is rejected rather than ignored.
+// web_search_options, pii_check_options and prompt_injection_check_options
+// are lifted into typed wrappers and the body field is stripped. The web
+// search settings validated here are external_web_access and
+// max_fetch_chars, on web_search_options and on Responses web_search
+// tools, and prompt_injection_check_options.fail_closed, so a malformed
+// opt-out of live web access or of screening is rejected rather than
+// ignored.
 func ExtractRouterOptions(body map[string]any) (*RouterOptions, error) {
 	opts := &RouterOptions{}
 

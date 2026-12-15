@@ -685,10 +685,13 @@ func toActionSources(results []toolCallSource) []any {
 //     actually searched, and the removed spans as offsets into the
 //     original query. Present only when the server reports the check
 //     ran, so its absence means "no signal", not "no PII".
+//   - `prompt_injection`: the prompt-injection screening outcome for the
+//     call. Present whenever the server reports one, so its absence means
+//     the screening status is unknown.
 //
-// Returns nil when there is nothing worth surfacing (the default, happy
-// path) so the `_tinfoil` field is simply omitted from the item and the
-// serialized JSON stays minimal for successful searches.
+// Returns nil when there is nothing worth surfacing (no error, PII
+// report, or screening report) so the `_tinfoil` field is simply
+// omitted from the item.
 func tinfoilSidecar(errorCode string, pii *piiCheckResult, promptInjection *promptInjectionResult) map[string]any {
 	if errorCode == "" && pii == nil && promptInjection == nil {
 		return nil

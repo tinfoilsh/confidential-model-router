@@ -20,7 +20,7 @@ func enforceFailClosedMetadata(failClosed bool, structured any, err error) (any,
 		return structured, err
 	}
 	pi := promptInjectionFromStructured(structured)
-	if pi == nil || pi.status == injectionStatusUnchecked || pi.status == injectionStatusPartial || pi.status == injectionStatusDisabled || pi.status == injectionStatusUnavailable || pi.unchecked > 0 {
+	if pi == nil || (pi.status != injectionStatusPassed && pi.status != injectionStatusBlocked) || pi.unchecked > 0 {
 		return map[string]any{"error_code": injectionErrorCodeUnavailable}, errInjectionCheckUnavailable
 	}
 	return structured, nil

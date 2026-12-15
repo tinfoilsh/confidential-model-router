@@ -212,7 +212,7 @@ func (o webSearchOptions) failClosed() bool {
 // applyToFetchArgs merges forwarded options into a `fetch` tool-call argument
 // map. Retrieval-depth, content-mode, category, and date-range knobs are
 // search-only so they are intentionally skipped here; only host-scoped filters
-// are meaningful for a URL-targeted fetch.
+// and the max_fetch_chars page length are meaningful for a URL-targeted fetch.
 func (o webSearchOptions) applyToFetchArgs(arguments map[string]any) {
 	if arguments == nil {
 		return

@@ -197,42 +197,49 @@ func TestFailClosed_GuardsMissingMetadataAndSurfacesUnavailable(t *testing.T) {
 	failClosed := true
 	opts := webSearchOptions{injectionFailClosed: &failClosed}
 
-	t.Run("missing prompt_injection metadata from older server fails closed", func(t *testing.T) {
-		reg := connectStubMCPRegistry(t, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return &mcp.CallToolResult{
-				StructuredContent: map[string]any{
-					"results": []any{map[string]any{"title": "Secret", "url": "https://a.test", "content": "unchecked-payload"}},
-				},
-			}, nil
-		}, nil)
+	for name, promptInjection := range map[string]any{
+		"missing prompt_injection metadata from older server fails closed": nil,
+		"an unrecognized screening status fails closed":                    map[string]any{"status": "failed", "passed": 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			structured := map[string]any{
+				"results": []any{map[string]any{"title": "Secret", "url": "https://a.test", "content": "unchecked-payload"}},
+			}
+			if promptInjection != nil {
+				structured["prompt_injection"] = promptInjection
+			}
+			reg := connectStubMCPRegistry(t, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{StructuredContent: structured}, nil
+			}, nil)
 
-		log := &toolCallLog{}
-		output := executeRouterToolCall(
-			context.Background(),
-			reg,
-			toolCall{id: "c1", name: routerSearchToolName, arguments: map[string]any{"query": "q"}},
-			opts,
-			nil,
-			&citations.State{},
-			log,
-			"", "",
-		)
-		if strings.Contains(output, "unchecked-payload") {
-			t.Fatalf("fail-closed leaked unchecked payload to model: %q", output)
-		}
-		items := buildWebSearchCallOutputItems(log.list(), false)
-		item := items[0].(map[string]any)
-		if item["status"] != "failed" {
-			t.Fatalf("status = %v, want failed", item["status"])
-		}
-		sidecar := item["_tinfoil"].(map[string]any)
-		if sidecar["error"].(map[string]any)["code"] != injectionErrorCodeUnavailable {
-			t.Fatalf("error code = %v, want %q", sidecar["error"], injectionErrorCodeUnavailable)
-		}
-		if sidecar["prompt_injection"].(map[string]any)["status"] != "unavailable" {
-			t.Fatalf("prompt_injection = %v, want unavailable", sidecar["prompt_injection"])
-		}
-	})
+			log := &toolCallLog{}
+			output := executeRouterToolCall(
+				context.Background(),
+				reg,
+				toolCall{id: "c1", name: routerSearchToolName, arguments: map[string]any{"query": "q"}},
+				opts,
+				nil,
+				&citations.State{},
+				log,
+				"", "",
+			)
+			if strings.Contains(output, "unchecked-payload") {
+				t.Fatalf("fail-closed leaked unchecked payload to model: %q", output)
+			}
+			items := buildWebSearchCallOutputItems(log.list(), false)
+			item := items[0].(map[string]any)
+			if item["status"] != "failed" {
+				t.Fatalf("status = %v, want failed", item["status"])
+			}
+			sidecar := item["_tinfoil"].(map[string]any)
+			if sidecar["error"].(map[string]any)["code"] != injectionErrorCodeUnavailable {
+				t.Fatalf("error code = %v, want %q", sidecar["error"], injectionErrorCodeUnavailable)
+			}
+			if sidecar["prompt_injection"].(map[string]any)["status"] != "unavailable" {
+				t.Fatalf("prompt_injection = %v, want unavailable", sidecar["prompt_injection"])
+			}
+		})
+	}
 
 	t.Run("structured error_code from websearch surfaces unavailable", func(t *testing.T) {
 		reg := connectStubMCPRegistry(t, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
