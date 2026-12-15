@@ -15,7 +15,7 @@ const (
 	fieldWebSearchOptions            = "web_search_options"
 	fieldPIICheckOptions             = "pii_check_options"
 	fieldPromptInjectionCheckOptions = "prompt_injection_check_options"
-	fieldFailClosed                  = "fail_closed"
+	fieldEnabled                     = "enabled"
 	fieldMaxFetchChars               = "max_fetch_chars"
 	noFetchCharsLimit                = -1
 )
@@ -29,21 +29,22 @@ type WebSearchOptions struct {
 	Raw map[string]any
 }
 
-// PIICheckOptions is intentionally empty today. The presence of a
-// non-nil pointer is the signal that the caller opted in; the block's
-// contents are reserved for future per-request tuning.
-type PIICheckOptions struct{}
+// CheckOptions is a caller's pii_check_options or
+// prompt_injection_check_options block. The check runs unless the block
+// sets enabled to false.
+type CheckOptions struct {
+	Enabled *bool
+}
 
-// PromptInjectionCheckOptions carries caller-supplied tuning for
-// prompt-injection screening on web search and fetch calls.
-type PromptInjectionCheckOptions struct {
-	FailClosed *bool
+// on reports whether the check runs. A caller who sent no block leaves it on.
+func (o *CheckOptions) on() bool {
+	return o == nil || o.Enabled == nil || *o.Enabled
 }
 
 type RouterOptions struct {
 	WebSearch            *WebSearchOptions
-	PIICheck             *PIICheckOptions
-	PromptInjectionCheck *PromptInjectionCheckOptions
+	PIICheck             *CheckOptions
+	PromptInjectionCheck *CheckOptions
 }
 
 // ExtractRouterOptions pulls every router-only options field off the
@@ -54,9 +55,9 @@ type RouterOptions struct {
 // are lifted into typed wrappers and the body field is stripped. The web
 // search settings validated here are external_web_access and
 // max_fetch_chars, on web_search_options and on Responses web_search
-// tools, and prompt_injection_check_options.fail_closed, so a malformed
-// opt-out of live web access or of screening is rejected rather than
-// ignored.
+// tools, and the enabled switch of pii_check_options and
+// prompt_injection_check_options, so a malformed opt-out of live web
+// access or of a check is rejected rather than ignored.
 func ExtractRouterOptions(body map[string]any) (*RouterOptions, error) {
 	opts := &RouterOptions{}
 
@@ -76,13 +77,17 @@ func ExtractRouterOptions(body map[string]any) (*RouterOptions, error) {
 		return nil, err
 	}
 
-	if _, ok := body[fieldPIICheckOptions]; ok {
-		opts.PIICheck = &PIICheckOptions{}
+	if raw, ok := body[fieldPIICheckOptions]; ok {
+		piiOpts, err := parseCheckOptions(fieldPIICheckOptions, raw)
+		if err != nil {
+			return nil, err
+		}
+		opts.PIICheck = piiOpts
 		delete(body, fieldPIICheckOptions)
 	}
 
 	if raw, ok := body[fieldPromptInjectionCheckOptions]; ok {
-		piOpts, err := parsePromptInjectionCheckOptions(raw)
+		piOpts, err := parseCheckOptions(fieldPromptInjectionCheckOptions, raw)
 		if err != nil {
 			return nil, err
 		}
@@ -93,24 +98,25 @@ func ExtractRouterOptions(body map[string]any) (*RouterOptions, error) {
 	return opts, nil
 }
 
-// parsePromptInjectionCheckOptions reads prompt_injection_check_options.
-// Any non-null value opts in to screening, as it always has; only an
-// object's fail_closed is validated.
-func parsePromptInjectionCheckOptions(raw any) (*PromptInjectionCheckOptions, error) {
+// parseCheckOptions reads a pii_check_options or
+// prompt_injection_check_options block found at field. A value that is not
+// an object leaves the check on, as such a value always has; only an
+// object's enabled switch is validated.
+func parseCheckOptions(field string, raw any) (*CheckOptions, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	parsed := &PromptInjectionCheckOptions{}
+	parsed := &CheckOptions{}
 	block, ok := raw.(map[string]any)
 	if !ok {
 		return parsed, nil
 	}
-	if fcRaw, present := block[fieldFailClosed]; present && fcRaw != nil {
-		fc, ok := fcRaw.(bool)
+	if enabledRaw, present := block[fieldEnabled]; present && enabledRaw != nil {
+		enabled, ok := enabledRaw.(bool)
 		if !ok {
-			return nil, optionsParamError(fieldPromptInjectionCheckOptions+"."+fieldFailClosed, "must be a boolean")
+			return nil, optionsParamError(field+"."+fieldEnabled, "must be a boolean")
 		}
-		parsed.FailClosed = &fc
+		parsed.Enabled = &enabled
 	}
 	return parsed, nil
 }

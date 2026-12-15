@@ -655,8 +655,8 @@ func (s *responsesStreamer) forwardEvent(eventType string, event map[string]any)
 // opt-in marker channel is used. Anything the spec has no slot for (error
 // codes, PII masking) rides on the `_tinfoil` sidecar of the terminal
 // `web_search_call` item.
-func (s *responsesStreamer) executeTool(ctx context.Context, registry *sessionRegistry, call toolCall, failClosed bool) (toolExecution, error) {
-	return executeToolWithProgress(ctx, registry, s.citations, &responsesToolProgressEmitter{streamer: s}, call, failClosed)
+func (s *responsesStreamer) executeTool(ctx context.Context, registry *sessionRegistry, call toolCall, screening bool) (toolExecution, error) {
+	return executeToolWithProgress(ctx, registry, s.citations, &responsesToolProgressEmitter{streamer: s}, call, screening)
 }
 
 // openWebSearchCallItem emits response.output_item.added for a
@@ -919,7 +919,7 @@ func runResponsesStreaming(
 			output := resolveStreamingRouterToolCall(
 				ctx, call, searchOpts, toolSchemas, streamer.toolCalls,
 				func(ctx context.Context, call toolCall) (toolExecution, error) {
-					return streamer.executeTool(ctx, registry, call, searchOpts.failClosed())
+					return streamer.executeTool(ctx, registry, call, searchOpts.screensInjection())
 				},
 				"", "",
 			)

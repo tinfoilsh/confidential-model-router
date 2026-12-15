@@ -37,13 +37,6 @@ const fieldExternalWebAccess = "external_web_access"
 
 // webSearchOptions is the parsed view of the OpenAI web_search_options /
 // Responses `web_search` tool-config surface that we forward to the MCP tools.
-//
-// piiCheck and injectionCheck capture the caller's opt-in for the websearch
-// server's PII and prompt-injection filters. They are tri-state: a nil pointer
-// means the caller did not send the control so the server should fall back to
-// its own default; a non-nil pointer means the caller explicitly requested the
-// filter on or off and the router forwards that decision as a header on the
-// MCP session.
 type webSearchOptions struct {
 	userLocationCountry string
 	allowedDomains      []string
@@ -56,9 +49,9 @@ type webSearchOptions struct {
 	startPublishedDate  string
 	endPublishedDate    string
 	maxAgeHours         *int
-	piiCheck            *bool
-	injectionCheck      *bool
-	injectionFailClosed *bool
+	// injectionCheckOff is the caller turning prompt-injection screening
+	// off; screening is on, and fails closed, unless it is set.
+	injectionCheckOff bool
 	// includeActionSources mirrors OpenAI's documented
 	// `include: ["web_search_call.action.sources"]` request flag. When true,
 	// the synthesized web_search_call output items carry an `action.sources`
@@ -205,8 +198,8 @@ func (o webSearchOptions) disabledRouterTools() map[string]struct{} {
 	return map[string]struct{}{routerFetchToolName: {}}
 }
 
-func (o webSearchOptions) failClosed() bool {
-	return o.injectionFailClosed != nil && *o.injectionFailClosed
+func (o webSearchOptions) screensInjection() bool {
+	return !o.injectionCheckOff
 }
 
 // applyToFetchArgs merges forwarded options into a `fetch` tool-call argument
@@ -307,13 +300,7 @@ func parseChatWebSearchOptions(routerOpts *RouterOptions, body map[string]any) w
 			opts.excludedDomains = extractDomainListFromFilterMap(filters, "excluded_domains")
 		}
 	}
-	if routerOpts != nil && routerOpts.PIICheck != nil {
-		enabled := true
-		opts.piiCheck = &enabled
-	}
-	safety := parseSafetyOptIns(routerOpts, body)
-	opts.injectionCheck = safety.injection
-	opts.injectionFailClosed = safety.injectionFailClosed
+	opts.injectionCheckOff = !parseSafetyOptIns(routerOpts, body).injection
 	opts.includeActionSources = parseIncludeActionSources(body)
 	return opts
 }
@@ -341,13 +328,7 @@ func parseResponsesWebSearchOptions(routerOpts *RouterOptions, body map[string]a
 		opts.allowedDomains = extractAllowedDomains(tool["filters"])
 		opts.excludedDomains = extractExcludedDomains(tool["filters"])
 		applyAdvancedSearchFields(&opts, tool)
-		if routerOpts != nil && routerOpts.PIICheck != nil {
-			enabled := true
-			opts.piiCheck = &enabled
-		}
-		safety := parseSafetyOptIns(routerOpts, body)
-		opts.injectionCheck = safety.injection
-		opts.injectionFailClosed = safety.injectionFailClosed
+		opts.injectionCheckOff = !parseSafetyOptIns(routerOpts, body).injection
 		opts.includeActionSources = parseIncludeActionSources(body)
 		return opts
 	}
@@ -411,59 +392,33 @@ func stripRouterOwnedIncludes(body map[string]any) {
 	body["include"] = filtered
 }
 
-// parseSafetyOptIn reads a caller-provided safety control block such as
-// `pii_check_options` or `prompt_injection_check_options` from a request body.
-//
-// The presence of the key is itself the signal that the caller wants the
-// corresponding filter enabled for this request; the block's contents are
-// currently ignored and reserved for future per-request tuning. Callers that
-// omit the key get a nil pointer so the router forwards "no preference" and
-// the websearch server falls back to its own default.
-func parseSafetyOptIn(raw any) *bool {
-	if raw == nil {
-		return nil
-	}
-	enabled := true
-	return &enabled
-}
-
-// safetyOptIns captures the caller's per-request opt-in for the websearch
-// server's PII and prompt-injection filters so `connectToolSession` can turn
-// them into `X-Tinfoil-Tool-*` headers on the MCP session. A nil pointer means
-// the caller said nothing and the server should apply its own default.
+// safetyOptIns is whether the websearch server's PII and prompt-injection
+// checks run for a request, which `connectToolSession` sends as
+// `X-Tinfoil-Tool-*` headers on the MCP session. Both run unless the caller
+// turns them off, and a check that runs fails the tool call when it cannot
+// complete.
 type safetyOptIns struct {
-	pii                 *bool
-	injection           *bool
-	injectionFailClosed *bool
+	pii       bool
+	injection bool
 }
 
-// parseSafetyOptIns pulls the caller's PII and prompt-injection opt-ins
-// from the right sources. `pii_check_options` is lifted into RouterOptions
-// at the router edge and stripped from body (so its inner contents are
-// preserved on routerOpts.PIICheck rather than the body); the
-// prompt-injection block stays on body today and is read from there.
-// Both Chat Completions and Responses use this same shape, so a single
-// parser covers both routes. A nil pointer means the caller said nothing
-// and the server should apply its own default.
+// parseSafetyOptIns reads the caller's `pii_check_options` and
+// `prompt_injection_check_options`, which the router edge lifts into
+// RouterOptions; a block still on body is read the same way. Both Chat
+// Completions and Responses use this same shape, so a single parser covers
+// both routes.
 func parseSafetyOptIns(routerOpts *RouterOptions, body map[string]any) safetyOptIns {
-	opts := safetyOptIns{}
-	if routerOpts != nil && routerOpts.PIICheck != nil {
-		enabled := true
-		opts.pii = &enabled
+	var piiOpts, injectionOpts *CheckOptions
+	if routerOpts != nil {
+		piiOpts, injectionOpts = routerOpts.PIICheck, routerOpts.PromptInjectionCheck
 	}
-	if routerOpts != nil && routerOpts.PromptInjectionCheck != nil {
-		enabled := true
-		opts.injection = &enabled
-		opts.injectionFailClosed = routerOpts.PromptInjectionCheck.FailClosed
-	} else if raw := body[fieldPromptInjectionCheckOptions]; raw != nil {
-		opts.injection = parseSafetyOptIn(raw)
-		if block, ok := raw.(map[string]any); ok {
-			if fc, ok := block[fieldFailClosed].(bool); ok {
-				opts.injectionFailClosed = &fc
-			}
-		}
+	if piiOpts == nil {
+		piiOpts, _ = parseCheckOptions(fieldPIICheckOptions, body[fieldPIICheckOptions])
 	}
-	return opts
+	if injectionOpts == nil {
+		injectionOpts, _ = parseCheckOptions(fieldPromptInjectionCheckOptions, body[fieldPromptInjectionCheckOptions])
+	}
+	return safetyOptIns{pii: piiOpts.on(), injection: injectionOpts.on()}
 }
 
 // extractUserLocationCountry pulls the ISO 3166-1 alpha-2 country code out of

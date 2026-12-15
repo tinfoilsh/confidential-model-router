@@ -13,24 +13,45 @@ import (
 	"github.com/tinfoilsh/confidential-model-router/toolruntime/citations"
 )
 
-func TestToolSessionHeaders_ForwardsInjectionFailClosed(t *testing.T) {
+func TestToolSessionHeaders_SendEachCheckOnOrOff(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	for _, tc := range []struct {
+		name           string
+		checks         string
+		pii, injection string
+	}{
+		{"both checks run when the caller says nothing", ``, "true", "true"},
+		{"enabled false turns each check off", `, "pii_check_options": {"enabled": false}, "prompt_injection_check_options": {"enabled": false}`, "false", "false"},
+		{"a block that is not an object keeps its check on", `, "pii_check_options": true, "prompt_injection_check_options": true`, "true", "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := unmarshal(t, `{"model": "gpt-oss-120b", "tools": [{"type": "web_search"}]`+tc.checks+`}`)
+			routerOpts, err := ExtractRouterOptions(body)
+			if err != nil {
+				t.Fatalf("ExtractRouterOptions: %v", err)
+			}
+			headers, _ := toolSessionHeaders(req, "req-1", "gpt-oss-120b", body, parseSafetyOptIns(routerOpts, body))
+			if got := headers.Get(toolcontext.HeaderPIICheck); got != tc.pii {
+				t.Fatalf("%s = %q, want %q", toolcontext.HeaderPIICheck, got, tc.pii)
+			}
+			if got := headers.Get(toolcontext.HeaderInjectionCheck); got != tc.injection {
+				t.Fatalf("%s = %q, want %q", toolcontext.HeaderInjectionCheck, got, tc.injection)
+			}
+			if screens := parseResponsesWebSearchOptions(routerOpts, body).screensInjection(); screens != (tc.injection == "true") {
+				t.Fatalf("screensInjection = %v, want %v", screens, tc.injection == "true")
+			}
+		})
+	}
+}
+
+func TestMaxFetchCharsIsTheCallersToSet(t *testing.T) {
 	body := unmarshal(t, `{
 		"model": "gpt-oss-120b",
-		"tools": [{"type": "web_search", "max_fetch_chars": 120000}],
-		"prompt_injection_check_options": {"fail_closed": true}
+		"tools": [{"type": "web_search", "max_fetch_chars": 120000}]
 	}`)
 	routerOpts, err := ExtractRouterOptions(body)
 	if err != nil {
 		t.Fatalf("ExtractRouterOptions: %v", err)
-	}
-	safety := parseSafetyOptIns(routerOpts, body)
-	headers, _ := toolSessionHeaders(req, "req-1", "gpt-oss-120b", body, safety)
-	if got := headers.Get(toolcontext.HeaderInjectionCheck); got != "true" {
-		t.Fatalf("%s = %q, want true", toolcontext.HeaderInjectionCheck, got)
-	}
-	if got := headers.Get(toolcontext.HeaderInjectionFailClosed); got != "true" {
-		t.Fatalf("%s = %q, want true", toolcontext.HeaderInjectionFailClosed, got)
 	}
 
 	wsOpts := parseResponsesWebSearchOptions(routerOpts, body)
@@ -119,7 +140,7 @@ func TestPerURLFetchOutcomes_StreamingAndNonStreamingParity(t *testing.T) {
 					map[string]any{"url": blockedURL, "status": "failed", "error": "content blocked by safety filters", "injection_check": "blocked"},
 					map[string]any{"url": failedURL, "status": "failed", "error": "upstream content fetch failed"},
 				},
-				"prompt_injection": map[string]any{"status": "passed", "passed": 1, "blocked": 1, "unchecked": 0},
+				"prompt_injection": map[string]any{"status": "passed", "passed": 1, "blocked": 1},
 			},
 		}, nil
 	})
@@ -193,9 +214,8 @@ func TestPerURLFetchOutcomes_StreamingAndNonStreamingParity(t *testing.T) {
 	}
 }
 
-func TestFailClosed_GuardsMissingMetadataAndSurfacesUnavailable(t *testing.T) {
-	failClosed := true
-	opts := webSearchOptions{injectionFailClosed: &failClosed}
+func TestScreening_FailsClosedOnMissingMetadataAndSurfacesUnavailable(t *testing.T) {
+	opts := webSearchOptions{}
 
 	for name, promptInjection := range map[string]any{
 		"missing prompt_injection metadata from older server fails closed": nil,
@@ -274,6 +294,53 @@ func TestFailClosed_GuardsMissingMetadataAndSurfacesUnavailable(t *testing.T) {
 		}
 		if sidecar["prompt_injection"].(map[string]any)["status"] != "unavailable" {
 			t.Fatalf("prompt_injection = %v, want unavailable", sidecar["prompt_injection"])
+		}
+	})
+
+	t.Run("screening turned off passes results through without metadata", func(t *testing.T) {
+		reg := connectStubMCPRegistry(t, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{StructuredContent: map[string]any{
+				"results": []any{map[string]any{"title": "Page", "url": "https://a.test", "content": "page-content"}},
+			}}, nil
+		}, nil)
+		output := executeRouterToolCall(
+			context.Background(),
+			reg,
+			toolCall{id: "c1", name: routerSearchToolName, arguments: map[string]any{"query": "q"}},
+			webSearchOptions{injectionCheckOff: true},
+			nil,
+			&citations.State{},
+			&toolCallLog{},
+			"", "",
+		)
+		if !strings.Contains(output, "page-content") {
+			t.Fatalf("a search with screening off was withheld: %q", output)
+		}
+	})
+
+	t.Run("structured PII error_code from websearch surfaces pii_check_unavailable", func(t *testing.T) {
+		reg := connectStubMCPRegistry(t, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{
+				IsError:           true,
+				Content:           []mcp.Content{&mcp.TextContent{Text: "PII check unavailable"}},
+				StructuredContent: map[string]any{"error_code": piiErrorCodeUnavailable, "pii_filter_requests": 1},
+			}, nil
+		}, nil)
+		log := &toolCallLog{}
+		executeRouterToolCall(
+			context.Background(),
+			reg,
+			toolCall{id: "c1", name: routerSearchToolName, arguments: map[string]any{"query": "q"}},
+			opts,
+			nil,
+			&citations.State{},
+			log,
+			"", "",
+		)
+		items := buildWebSearchCallOutputItems(log.list(), false)
+		item := items[0].(map[string]any)
+		if item["status"] != "failed" || item["_tinfoil"].(map[string]any)["error"].(map[string]any)["code"] != piiErrorCodeUnavailable {
+			t.Fatalf("item = %+v, want failed with %q", item, piiErrorCodeUnavailable)
 		}
 	})
 }

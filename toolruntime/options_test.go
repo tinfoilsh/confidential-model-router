@@ -137,21 +137,24 @@ func TestExtractRouterOptions_OnlySomeOptionsPresent(t *testing.T) {
 	}
 }
 
-func TestExtractRouterOptions_PromptInjectionCheckOptionsAndMaxFetchChars(t *testing.T) {
+func TestExtractRouterOptions_CheckSwitchesAndMaxFetchChars(t *testing.T) {
 	body := unmarshal(t, `{
 		"model": "gpt-oss-120b",
 		"web_search_options": {"max_fetch_chars": 120000},
-		"prompt_injection_check_options": {"fail_closed": true}
+		"pii_check_options": {"enabled": false},
+		"prompt_injection_check_options": {"enabled": false}
 	}`)
 	opts, err := ExtractRouterOptions(body)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if opts.PromptInjectionCheck == nil || opts.PromptInjectionCheck.FailClosed == nil || !*opts.PromptInjectionCheck.FailClosed {
-		t.Fatalf("PromptInjectionCheck = %+v, want fail_closed=true", opts.PromptInjectionCheck)
+	if opts.PIICheck.on() || opts.PromptInjectionCheck.on() {
+		t.Fatalf("enabled false must turn both checks off, got %+v %+v", opts.PIICheck, opts.PromptInjectionCheck)
 	}
-	if _, leaked := body["prompt_injection_check_options"]; leaked {
-		t.Fatal("prompt_injection_check_options must be stripped from body")
+	for _, field := range []string{"pii_check_options", "prompt_injection_check_options"} {
+		if _, leaked := body[field]; leaked {
+			t.Fatalf("%s must be stripped from body", field)
+		}
 	}
 
 	unlimitedBody := unmarshal(t, `{
@@ -164,15 +167,16 @@ func TestExtractRouterOptions_PromptInjectionCheckOptionsAndMaxFetchChars(t *tes
 
 	legacyBody := unmarshal(t, `{"prompt_injection_check_options": true}`)
 	legacyOpts, err := ExtractRouterOptions(legacyBody)
-	if err != nil || legacyOpts.PromptInjectionCheck == nil || legacyOpts.PromptInjectionCheck.FailClosed != nil {
-		t.Fatalf("a non-object opt-in must still opt in without failing closed, got %+v, %v", legacyOpts, err)
+	if err != nil || !legacyOpts.PromptInjectionCheck.on() {
+		t.Fatalf("a non-object block must keep its check on, got %+v, %v", legacyOpts, err)
 	}
 
 	invalidCases := []struct {
 		body      string
 		wantParam string
 	}{
-		{`{"prompt_injection_check_options": {"fail_closed": "true"}}`, "prompt_injection_check_options.fail_closed"},
+		{`{"prompt_injection_check_options": {"enabled": "false"}}`, "prompt_injection_check_options.enabled"},
+		{`{"pii_check_options": {"enabled": 0}}`, "pii_check_options.enabled"},
 		{`{"web_search_options": {"max_fetch_chars": 0}}`, "web_search_options.max_fetch_chars"},
 		{`{"web_search_options": {"max_fetch_chars": -2}}`, "web_search_options.max_fetch_chars"},
 		{`{"web_search_options": {"max_fetch_chars": 1.5}}`, "web_search_options.max_fetch_chars"},

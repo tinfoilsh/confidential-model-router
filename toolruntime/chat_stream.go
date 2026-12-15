@@ -482,8 +482,8 @@ func (s *chatStreamer) flushCitations() {
 // Failures are still returned to the caller so the tool output carries
 // the raw error text (matching the non-streaming path that serializes
 // err.Error() into the tool-result message).
-func (s *chatStreamer) executeTool(ctx context.Context, registry *sessionRegistry, call toolCall, failClosed bool) (toolExecution, error) {
-	return executeToolWithProgress(ctx, registry, s.citations, &chatToolProgressEmitter{streamer: s}, call, failClosed)
+func (s *chatStreamer) executeTool(ctx context.Context, registry *sessionRegistry, call toolCall, screening bool) (toolExecution, error) {
+	return executeToolWithProgress(ctx, registry, s.citations, &chatToolProgressEmitter{streamer: s}, call, screening)
 }
 
 // emitTinfoilEventMarker writes a single `<tinfoil-event>` marker as the
@@ -1031,7 +1031,7 @@ func runChatStreaming(
 			output := resolveStreamingRouterToolCall(
 				ctx, call, searchOpts, toolSchemas, streamer.toolCalls,
 				func(ctx context.Context, call toolCall) (toolExecution, error) {
-					return streamer.executeTool(ctx, registry, call, searchOpts.failClosed())
+					return streamer.executeTool(ctx, registry, call, searchOpts.screensInjection())
 				},
 				tracePhase, tid,
 			)

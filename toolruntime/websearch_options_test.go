@@ -30,15 +30,6 @@ func extractAndParseResponses(t *testing.T, body map[string]any) webSearchOption
 	return parseResponsesWebSearchOptions(opts, body)
 }
 
-func extractAndParseSafety(t *testing.T, body map[string]any) safetyOptIns {
-	t.Helper()
-	opts, err := ExtractRouterOptions(body)
-	if err != nil {
-		t.Fatalf("ExtractRouterOptions: %v", err)
-	}
-	return parseSafetyOptIns(opts, body)
-}
-
 func TestParseChatWebSearchOptions_AllFields(t *testing.T) {
 	body := map[string]any{
 		"web_search_options": map[string]any{
@@ -374,42 +365,16 @@ func TestApplyWebSearchOptionsToToolCall_DispatchesPerTool(t *testing.T) {
 	}
 }
 
-func TestParseSafetyOptIns_Presence(t *testing.T) {
-	body := map[string]any{
-		"pii_check_options":              map[string]any{},
-		"prompt_injection_check_options": map[string]any{},
+func TestParseChatWebSearchOptions_InjectionScreeningSwitch(t *testing.T) {
+	if got := extractAndParseChat(t, map[string]any{"web_search_options": map[string]any{}}); !got.screensInjection() {
+		t.Error("screening must be on when the caller says nothing")
 	}
-	got := extractAndParseSafety(t, body)
-	if got.pii == nil || !*got.pii {
-		t.Errorf("pii opt-in = %v, want pointer to true", got.pii)
-	}
-	if got.injection == nil || !*got.injection {
-		t.Errorf("injection opt-in = %v, want pointer to true", got.injection)
-	}
-}
-
-func TestParseSafetyOptIns_Absence(t *testing.T) {
-	got := parseSafetyOptIns(nil, map[string]any{})
-	if got.pii != nil {
-		t.Errorf("pii opt-in = %v, want nil", got.pii)
-	}
-	if got.injection != nil {
-		t.Errorf("injection opt-in = %v, want nil", got.injection)
-	}
-}
-
-func TestParseChatWebSearchOptions_SafetyOptIns(t *testing.T) {
-	body := map[string]any{
+	off := map[string]any{
 		"web_search_options":             map[string]any{},
-		"pii_check_options":              map[string]any{},
-		"prompt_injection_check_options": map[string]any{},
+		"prompt_injection_check_options": map[string]any{"enabled": false},
 	}
-	got := extractAndParseChat(t, body)
-	if got.piiCheck == nil || !*got.piiCheck {
-		t.Errorf("piiCheck = %v, want pointer to true", got.piiCheck)
-	}
-	if got.injectionCheck == nil || !*got.injectionCheck {
-		t.Errorf("injectionCheck = %v, want pointer to true", got.injectionCheck)
+	if got := extractAndParseChat(t, off); got.screensInjection() {
+		t.Error("enabled false must turn screening off")
 	}
 }
 
@@ -681,21 +646,5 @@ func TestIntValue_RejectsFractionalAndNonFinite(t *testing.T) {
 	// like 42.0 as the integer 42.
 	if n, ok := intValue(float64(42)); !ok || n != 42 {
 		t.Errorf("intValue(42.0) = (%d, %v), want (42, true)", n, ok)
-	}
-}
-func TestParseResponsesWebSearchOptions_SafetyOptIns(t *testing.T) {
-	body := map[string]any{
-		"tools": []any{
-			map[string]any{"type": "web_search"},
-		},
-		"pii_check_options":              map[string]any{},
-		"prompt_injection_check_options": map[string]any{},
-	}
-	got := extractAndParseResponses(t, body)
-	if got.piiCheck == nil || !*got.piiCheck {
-		t.Errorf("piiCheck = %v, want pointer to true", got.piiCheck)
-	}
-	if got.injectionCheck == nil || !*got.injectionCheck {
-		t.Errorf("injectionCheck = %v, want pointer to true", got.injectionCheck)
 	}
 }
