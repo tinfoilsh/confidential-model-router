@@ -23,8 +23,11 @@ var latencyMetricPaths = map[string]bool{
 	"/v1/responses":        true,
 }
 
-func priorityClass(hasConfiguredPriority bool) string {
-	if hasConfiguredPriority {
+func (r routeContext) priorityClass() string {
+	if r.includedMax {
+		return maxPlan
+	}
+	if r.skipsQueue() {
 		return "configured"
 	}
 	return "none"

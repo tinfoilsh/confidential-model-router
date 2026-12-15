@@ -25,6 +25,8 @@ const (
 	routeContextMaxRefreshes  = 256
 	routeMetadataRefreshTTL   = time.Minute
 	demotedPriority           = 1
+	maxPlanPriority           = demotedPriority + 1
+	maxPlan                   = "max"
 	decisionAllowed           = "allowed"
 	decisionDemote            = "demote"
 	decisionRejected          = "rejected"
@@ -56,6 +58,10 @@ type routeContext struct {
 	OrgID     string          `json:"org_id,omitempty"`
 	UserID    string          `json:"user_id,omitempty"`
 	RateLimit *routeRateLimit `json:"rate_limit,omitempty"`
+
+	// Usage a Max plan includes, as the token's own claims state it. It
+	// queues last and never skips the queue, whatever Priority grants.
+	includedMax bool
 
 	// Failed metadata lookups must not replace a cached identity with an empty one.
 	unavailable bool
@@ -151,8 +157,8 @@ func (c *routeContextClient) Lookup(ctx context.Context, apiKey, model string) (
 	if model == "" {
 		return routeContext{}, &routeContextError{apiError: manager.ErrInvalidRequest.WithParam("model").WithMessage(manager.ErrMsgMissingParam, "model")}
 	}
-	if jwtSubject(apiKey) != "" {
-		return routeContext{}, nil
+	if claims := accessTokenClaims(apiKey); claims.Sub != "" {
+		return routeContext{includedMax: claims.Plan == maxPlan && claims.Billing == ""}, nil
 	}
 	if c == nil {
 		return routeContextUnavailable(model, "configuration"), nil
@@ -371,7 +377,7 @@ func applyRateDecision(model string, decision *routeRateLimit) *routeContextErro
 // caller. Only the priority field carries that grant; the quota decision
 // never does.
 func (r routeContext) skipsQueue() bool {
-	return r.Priority != nil
+	return !r.includedMax && r.Priority != nil
 }
 
 // priorityPaths are the endpoints whose engine request schema accepts a
@@ -396,7 +402,9 @@ func (r routeContext) applyPriority(header http.Header, body map[string]any, pat
 		return
 	}
 	priority := 0
-	if r.Priority != nil {
+	if r.includedMax {
+		priority = maxPlanPriority
+	} else if r.Priority != nil {
 		priority = *r.Priority
 		manager.PriorityAssignmentsTotal.WithLabelValues(model).Inc()
 	} else if r.RateLimit != nil && r.RateLimit.Decision == decisionDemote {

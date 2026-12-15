@@ -365,6 +365,34 @@ func TestRouteContextMetadataAvailability(t *testing.T) {
 	}
 }
 
+func TestMaxPlanQueuePriority(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload, path, priority, class string
+	}{
+		{"chat", `{"sub":"user","plan":"max","client_id":"tinfoil-chat"}`, "/v1/chat/completions", "2", "max"},
+		{"oauth", `{"sub":"user","plan":"max","client_id":"oauth_app","priority":-1}`, "/v1/responses", "2", "max"},
+		{"credits", `{"sub":"user","plan":"max","billing":"credits"}`, "/v1/completions", "", "none"},
+		{"ordinary", `{"sub":"user","product":"chat"}`, "/v1/chat/completions", "", "none"},
+		{"unsupported", `{"sub":"user","plan":"max"}`, "/v1/embeddings", "", "max"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := accessTokenForTest(`{"typ":"at+jwt"}`, tc.payload)
+			resolved, err := (*routeContextClient)(nil).Lookup(t.Context(), token, admissionTestModel)
+			if err != nil || resolved.skipsQueue() || resolved.priorityClass() != tc.class {
+				t.Fatalf("unexpected admission: %+v, %v", resolved, err)
+			}
+			header := http.Header{}
+			header.Set(manager.PriorityRequestHeader, "-1")
+			body := map[string]any{"priority": -1}
+			resolved.applyPriority(header, body, tc.path, admissionTestModel)
+			priority, present := body["priority"]
+			if header.Get(manager.PriorityRequestHeader) != tc.priority || present != (tc.priority != "") || present && fmt.Sprint(priority) != tc.priority {
+				t.Fatalf("priority header %q, body %v, want %q", header.Get(manager.PriorityRequestHeader), priority, tc.priority)
+			}
+		})
+	}
+}
+
 func TestRouteContextMetadataAndJWTClassification(t *testing.T) {
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -404,6 +432,9 @@ func TestRouteContextMetadataAndJWTClassification(t *testing.T) {
 		if jwtSubject(token) != "" {
 			t.Errorf("malformed/untyped bearer bypassed admission: %q", token)
 		}
+	}
+	if jwtSubject(accessTokenForTest(`{"typ":"at+jwt"}`, `{"sub":"user","plan":1,"billing":{}}`)) != "user" {
+		t.Error("routing claims of another type hid the token's subject")
 	}
 	var nilClient *routeContextClient
 	if _, err := nilClient.Lookup(context.Background(), "", admissionTestModel); err == nil || err.apiError.Status != 401 {
