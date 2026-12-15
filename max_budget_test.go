@@ -17,12 +17,12 @@ func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, err := io.ReadAll(r.Body)
 			id, ts, nonce, sig, headerErr := usagereporting.HeaderValues(r.Header)
-			if err != nil || headerErr != nil || r.URL.Path != maxReservationPath ||
+			if err != nil || headerErr != nil || r.URL.Path != maxAdmissionPath ||
 				!usagereporting.VerifyBatch(r.Method, r.URL.Path, id, ts, nonce, body, *usageReporterSecret, sig) {
-				t.Error("invalid signed reservation")
+				t.Error("invalid signed admission")
 			}
-			if string(body) != `{"token":"client","model":"gpt-oss-120b","tools":false}` {
-				t.Error("unexpected reservation fields")
+			if string(body) != `{"token":"client"}` {
+				t.Error("unexpected admission fields")
 			}
 			w.Header().Set("Retry-After", "30")
 			w.WriteHeader(status)
@@ -33,7 +33,7 @@ func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		req.Header.Set("Authorization", "Bearer client")
 		w := httptest.NewRecorder()
-		allowed := client.reserveMax(w, req, "gpt-oss-120b", false)
+		allowed := client.admitMax(w, req)
 		if allowed != (status == http.StatusOK) || allowed != (req.Header.Get("Authorization") == "Bearer dispatch") {
 			t.Fatalf("status %d: unexpected admission %v", status, allowed)
 		}
@@ -41,7 +41,7 @@ func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
 			t.Fatal("lost retry information")
 		}
 		if status == http.StatusInternalServerError && w.Code != http.StatusServiceUnavailable {
-			t.Fatalf("unavailable reservation returned HTTP %d", w.Code)
+			t.Fatalf("unavailable admission returned HTTP %d", w.Code)
 		}
 	}
 }

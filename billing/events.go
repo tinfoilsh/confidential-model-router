@@ -31,7 +31,6 @@ type Event struct {
 	Streaming          bool      `json:"streaming"`
 	APIKey             string    `json:"api_key"`
 	CustomerRequests   int64     `json:"customer_requests"`
-	Rejected           bool      `json:"rejected,omitempty"`
 }
 
 // Collector ships billing events to the control plane via the usage reporter.
@@ -106,7 +105,7 @@ func (c *Collector) AddEvent(event Event) {
 			})
 		}
 
-		report := usagereporting.Event{
+		c.reporter.AddEvent(usagereporting.Event{
 			RequestID:  event.RequestID,
 			OccurredAt: event.Timestamp,
 			APIKey:     event.APIKey,
@@ -122,11 +121,7 @@ func (c *Collector) AddEvent(event Event) {
 				"streaming": fmt.Sprintf("%t", event.Streaming),
 				"enclave":   event.Enclave,
 			},
-		}
-		if event.Rejected {
-			report.Attributes["max_rejected"] = "true"
-		}
-		c.reporter.AddEvent(report)
+		})
 	}
 
 	log.WithFields(log.Fields{

@@ -619,6 +619,11 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				admissionErr.write(w)
 				return false
 			}
+			// Every later dispatch, internal or not, reads the credential from
+			// the request, so Max swaps it here.
+			if resolved.includedMax && !routeContextClient.admitMax(w, r) {
+				return false
+			}
 			if resolved.caller() == (manager.Caller{}) && resolved.RateLimit == nil {
 				if model, ok := em.GetModel(modelName); ok && model.HasReservations() {
 					caller, err := resolveCaller(modelName)
@@ -889,15 +894,6 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					return
 				}
 				admission.applyPriority(r.Header, body, r.URL.Path, modelName)
-				if admission.includedMax {
-					if !boundMaxGeneration(r.URL.Path, body, len(activeProfiles) > 0) {
-						writeError(w, manager.ErrInvalidRequest.WithMessage("Max supports a single prompt and completion per request."))
-						return
-					}
-					if len(activeProfiles) > 0 && !routeContextClient.reserveMax(w, r, modelName, true) {
-						return
-					}
-				}
 				// The tool loop copies these headers for its own model requests.
 				r.Header.Set(manager.ModelRequestHeader, modelName)
 
@@ -1112,13 +1108,6 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			return
 		}
 
-		if admission.includedMax {
-			if !routeContextClient.reserveMax(w, r, modelName, false) {
-				probeClaim.Abort()
-				return
-			}
-			r = r.WithContext(manager.WithMaxReservation(r.Context()))
-		}
 		log.Debugf("%s serving request\n", enclave)
 
 		// Everything between arrival and here — body handling, route-context

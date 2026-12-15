@@ -16,61 +16,14 @@ import (
 )
 
 const (
-	maxReservationPath    = "/api/internal/usage-reports/max/reserve"
-	maxReservationTimeout = 5 * time.Second
-	maxToolOutputTokens   = 65536
+	maxAdmissionPath    = "/api/internal/usage-reports/max/admit"
+	maxAdmissionTimeout = 5 * time.Second
 )
 
-// Each reservation covers one prompt and one completion per generation.
-// Local function tools still run in the caller and need only one pass.
-func boundMaxGeneration(path string, body map[string]any, tools bool) bool {
-	for _, field := range []string{"n", "best_of"} {
-		if value := body[field]; value != nil && value != json.Number("1") && value != int64(1) {
-			return false
-		}
-	}
-	if path == "/v1/completions" {
-		if _, ok := body["prompt"].(string); !ok {
-			return false
-		}
-	}
-	if !tools {
-		return true
-	}
-	fields := maxOutputTokensFields[path]
-	if len(fields) == 0 {
-		return false
-	}
-	limit := int64(maxToolOutputTokens)
-	for _, field := range fields {
-		if value := body[field]; value != nil {
-			var n int64
-			switch raw := value.(type) {
-			case json.Number:
-				v, err := raw.Int64()
-				if err != nil {
-					return false
-				}
-				n = v
-			case int64:
-				n = raw
-			default:
-				return false
-			}
-			if n <= 0 {
-				return false
-			}
-			limit = min(limit, n)
-		}
-		delete(body, field)
-	}
-	body[fields[0]] = limit
-	return true
-}
-
-// A positive reservation is never cached or reused. The replacement token's
-// signed jti binds the usage report to the hold on the subscriber's allowance.
-func (c *routeContextClient) reserveMax(w http.ResponseWriter, r *http.Request, model string, tools bool) bool {
+// A Max bearer is not a model credential. The control plane replaces it with
+// one while the subscriber is under every usage limit, so the answer is never
+// cached or reused.
+func (c *routeContextClient) admitMax(w http.ResponseWriter, r *http.Request) bool {
 	fail := func() bool {
 		writeError(w, manager.ErrServer.WithStatus(http.StatusServiceUnavailable).WithMessage("Could not check Max usage. Please retry."))
 		return false
@@ -80,15 +33,13 @@ func (c *routeContextClient) reserveMax(w http.ResponseWriter, r *http.Request, 
 	}
 	body, err := json.Marshal(struct {
 		Token string `json:"token"`
-		Model string `json:"model"`
-		Tools bool   `json:"tools"`
-	}{manager.BearerToken(r.Header.Get("Authorization")), model, tools})
+	}{manager.BearerToken(r.Header.Get("Authorization"))})
 	if err != nil {
 		return fail()
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), maxReservationTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), maxAdmissionTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(c.endpoint, routeContextPath)+maxReservationPath, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(c.endpoint, routeContextPath)+maxAdmissionPath, bytes.NewReader(body))
 	if err != nil {
 		return fail()
 	}
