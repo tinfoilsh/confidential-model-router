@@ -103,7 +103,9 @@ func accessTokenClaims(s string) routingClaims {
 		return routingClaims{}
 	}
 	var claims routingClaims
-	if err := json.Unmarshal(payload, &claims); err != nil {
+	// A claim of another type classifies nothing and must not hide the rest.
+	var mistyped *json.UnmarshalTypeError
+	if err := json.Unmarshal(payload, &claims); err != nil && !errors.As(err, &mistyped) {
 		return routingClaims{}
 	}
 	return claims

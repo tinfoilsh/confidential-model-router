@@ -59,6 +59,8 @@ type routeContext struct {
 	UserID    string          `json:"user_id,omitempty"`
 	RateLimit *routeRateLimit `json:"rate_limit,omitempty"`
 
+	// Usage a Max plan includes, as the token's own claims state it. It
+	// queues last and never skips the queue, whatever Priority grants.
 	includedMax bool
 
 	// Failed metadata lookups must not replace a cached identity with an empty one.

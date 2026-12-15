@@ -433,6 +433,9 @@ func TestRouteContextMetadataAndJWTClassification(t *testing.T) {
 			t.Errorf("malformed/untyped bearer bypassed admission: %q", token)
 		}
 	}
+	if jwtSubject(accessTokenForTest(`{"typ":"at+jwt"}`, `{"sub":"user","plan":1,"billing":{}}`)) != "user" {
+		t.Error("routing claims of another type hid the token's subject")
+	}
 	var nilClient *routeContextClient
 	if _, err := nilClient.Lookup(context.Background(), "", admissionTestModel); err == nil || err.apiError.Status != 401 {
 		t.Fatalf("missing key: %v", err)
