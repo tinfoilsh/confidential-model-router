@@ -62,7 +62,7 @@ func TestExecuteRouterToolCallDispatchesToCorrectProfile(t *testing.T) {
 				context.Background(),
 				registry,
 				toolCall{name: tc.callName, arguments: map[string]any{}},
-				webSearchOptions{},
+				webSearchOptions{injectionCheckOff: true},
 				nil,
 				citState,
 				toolCalls,
@@ -95,9 +95,10 @@ func TestExecuteRouterToolCallPreservesStructuredSearchMetadata(t *testing.T) {
 					"author":         "Alex Example",
 					"favicon":        "https://example.com/favicon.ico",
 				}},
-				"pii_checked":    true,
-				"pii_masked":     true,
-				"redacted_query": "example",
+				"pii_checked":      true,
+				"pii_masked":       true,
+				"redacted_query":   "example",
+				"prompt_injection": map[string]any{"status": "passed", "passed": float64(1), "blocked": float64(0)},
 				"pii_redactions": []any{
 					map[string]any{"type": "private_email", "start": float64(0), "end": float64(16)},
 				},
@@ -165,6 +166,7 @@ func TestExecuteRouterToolCallPreservesStructuredSearchMetadata(t *testing.T) {
 		&citations.State{NextIndex: 1},
 		&responsesToolProgressEmitter{streamer: streamer},
 		toolCall{name: routerSearchToolName, arguments: map[string]any{"query": "example"}},
+		false,
 	)
 	if err != nil {
 		t.Fatalf("executeToolWithProgress: %v", err)

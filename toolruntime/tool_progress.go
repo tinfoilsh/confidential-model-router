@@ -2,6 +2,7 @@ package toolruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,23 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/tinfoilsh/confidential-model-router/toolruntime/citations"
 )
+
+var errInjectionCheckUnavailable = errors.New("prompt injection check unavailable")
+
+// enforceScreening withholds a web search tool result when prompt-injection
+// screening is on and the websearch server does not report the result
+// screened, so a server that skipped the check cannot hand the model
+// unscreened content.
+func enforceScreening(screening bool, structured any, err error) (any, error) {
+	if err != nil || !screening {
+		return structured, err
+	}
+	pi := promptInjectionFromStructured(structured)
+	if pi == nil || (pi.status != injectionStatusPassed && pi.status != injectionStatusBlocked) {
+		return map[string]any{"error_code": injectionErrorCodeUnavailable}, errInjectionCheckUnavailable
+	}
+	return structured, nil
+}
 
 // toolProgressEmitter abstracts the surface-specific way a streamer
 // announces router-owned tool progress. Chat streams surface progress
@@ -41,18 +59,22 @@ type toolProgressEmitter interface {
 // toolProgressResult carries the terminal metadata for a web search
 // tool call.
 type toolProgressResult struct {
-	sources []toolCallSource // web search: source metadata
-	pii     *piiCheckResult  // search: the server's PII masking report
+	sources         []toolCallSource       // web search: source metadata
+	pii             *piiCheckResult        // search: the server's PII masking report
+	promptInjection *promptInjectionResult // search/fetch: prompt-injection check outcome
 }
 
 // toolExecution is what a successful router-owned tool call hands back
 // to the loop: the text the upstream model sees plus the metadata the
 // loop records on the toolCallRecord for client-facing progress items.
 type toolExecution struct {
-	output     string
-	sources    []toolCallSource
-	pii        *piiCheckResult
-	piiBilling serviceBilling
+	output          string
+	sources         []toolCallSource
+	pii             *piiCheckResult
+	piiBilling      serviceBilling
+	errorCode       string
+	promptInjection *promptInjectionResult
+	fetchOutcomes   map[string]fetchURLOutcome
 }
 
 // toolProgressHandle is the opaque per-call handle returned by
@@ -109,6 +131,7 @@ func executeToolWithProgress(
 	state *citations.State,
 	emitter toolProgressEmitter,
 	call toolCall,
+	screening bool,
 ) (toolExecution, error) {
 	session, ok := registry.sessionFor(call.name)
 	if !ok {
@@ -120,10 +143,10 @@ func executeToolWithProgress(
 	switch {
 	case isRouterSearchToolName(call.name):
 		details := map[string]any{"type": "search", "query": stringValue(call.arguments["query"])}
-		return executeSingleToolWithProgress(ctx, session, state, emitter, call, dispatchName, phases, details)
+		return executeSingleToolWithProgress(ctx, session, state, emitter, call, dispatchName, phases, details, screening)
 
 	case isRouterFetchToolName(call.name):
-		return executeFetchWithProgress(ctx, session, state, emitter, call, dispatchName, phases)
+		return executeFetchWithProgress(ctx, session, state, emitter, call, dispatchName, phases, screening)
 
 	default:
 		output, structured, err := callTool(ctx, session, dispatchName, call.arguments)
@@ -146,6 +169,7 @@ func executeSingleToolWithProgress(
 	dispatchName string,
 	phases toolPhaseConfig,
 	details map[string]any,
+	screening bool,
 ) (toolExecution, error) {
 	id := phases.idPrefix + uuid.NewString()
 	handle := emitter.open(id, details)
@@ -155,21 +179,25 @@ func executeSingleToolWithProgress(
 
 	output, structured, err := callTool(ctx, session, dispatchName, call.arguments)
 	billing := piiBillingFromStructured(call.name, structured, err)
+	structured, err = enforceScreening(screening, structured, err)
 	if err != nil {
-		emitter.close(handle, call.name, details, toolProgressResult{}, "failed", publicToolErrorReason(call.name, err))
-		return toolExecution{piiBilling: billing}, err
+		reason, pi := publicToolFailureMetadata(call.name, structured, err)
+		emitter.close(handle, call.name, details, toolProgressResult{promptInjection: pi}, "failed", reason)
+		return toolExecution{piiBilling: billing, errorCode: reason, promptInjection: pi}, err
 	}
 	execution := toolExecution{
-		output:     applyStructuredFormat(call.name, output, structured, state),
-		pii:        piiCheckResultFromStructured(call.name, structured),
-		piiBilling: billing,
+		output:          applyStructuredFormat(call.name, output, structured, state),
+		pii:             piiCheckResultFromStructured(call.name, structured),
+		piiBilling:      billing,
+		promptInjection: promptInjectionFromStructured(structured),
 	}
 	execution.sources = toolCallSourcesForResult(call.name, structured, execution.output)
 
 	emitter.phase(handle, phases.completedPhase)
 	result := toolProgressResult{
-		sources: execution.sources,
-		pii:     execution.pii,
+		sources:         execution.sources,
+		pii:             execution.pii,
+		promptInjection: execution.promptInjection,
 	}
 	emitter.close(handle, call.name, details, result, "completed", "")
 	return execution, nil
@@ -185,14 +213,20 @@ func executeFetchWithProgress(
 	call toolCall,
 	dispatchName string,
 	phases toolPhaseConfig,
+	screening bool,
 ) (toolExecution, error) {
 	urls := fetchArgumentURLs(call.arguments)
 	if len(urls) == 0 {
 		output, structured, err := callTool(ctx, session, dispatchName, call.arguments)
+		structured, err = enforceScreening(screening, structured, err)
 		if err != nil {
-			return toolExecution{}, err
+			reason, pi := publicToolFailureMetadata(call.name, structured, err)
+			return toolExecution{errorCode: reason, promptInjection: pi}, err
 		}
-		return toolExecution{output: applyStructuredFormat(call.name, output, structured, state)}, nil
+		return toolExecution{
+			output:          applyStructuredFormat(call.name, output, structured, state),
+			promptInjection: promptInjectionFromStructured(structured),
+		}, nil
 	}
 
 	handles := make([]toolProgressHandle, len(urls))
@@ -207,18 +241,34 @@ func executeFetchWithProgress(
 	}
 
 	output, structured, err := callTool(ctx, session, dispatchName, call.arguments)
+	structured, err = enforceScreening(screening, structured, err)
 	if err != nil {
-		reason := publicToolErrorReason(call.name, err)
+		reason, pi := publicToolFailureMetadata(call.name, structured, err)
 		for i := range urls {
-			emitter.close(handles[i], call.name, details[i], toolProgressResult{}, "failed", reason)
+			emitter.close(handles[i], call.name, details[i], toolProgressResult{promptInjection: pi}, "failed", reason)
 		}
-		return toolExecution{}, err
+		return toolExecution{errorCode: reason, promptInjection: pi}, err
 	}
-	execution := toolExecution{output: applyStructuredFormat(call.name, output, structured, state)}
+	execution := toolExecution{
+		output:          applyStructuredFormat(call.name, output, structured, state),
+		promptInjection: promptInjectionFromStructured(structured),
+		fetchOutcomes:   fetchURLOutcomesFromStructured(structured),
+	}
 	execution.sources = toolCallSourcesForResult(call.name, structured, execution.output)
-	for i := range urls {
+	for i, url := range urls {
+		if outcome, ok := execution.fetchOutcomes[url]; ok && outcome.status == "failed" {
+			emitter.close(handles[i], call.name, details[i], toolProgressResult{promptInjection: outcome.promptInjection}, "failed", outcome.errorCode)
+			continue
+		}
+		var urlPI *promptInjectionResult
+		if outcome, ok := execution.fetchOutcomes[url]; ok {
+			urlPI = outcome.promptInjection
+		}
 		emitter.phase(handles[i], phases.completedPhase)
-		emitter.close(handles[i], call.name, details[i], toolProgressResult{sources: sourcesForURL(execution.sources, urls[i])}, "completed", "")
+		emitter.close(handles[i], call.name, details[i], toolProgressResult{
+			sources:         sourcesForURL(execution.sources, url),
+			promptInjection: urlPI,
+		}, "completed", "")
 	}
 	return execution, nil
 }
@@ -234,14 +284,14 @@ type chatToolProgressEmitter struct {
 }
 
 func (c *chatToolProgressEmitter) open(id string, details map[string]any) toolProgressHandle {
-	c.streamer.emitTinfoilEventMarker(id, "in_progress", details, "", nil, nil)
+	c.streamer.emitTinfoilEventMarker(id, "in_progress", details, "", nil, nil, nil)
 	return toolProgressHandle{id: id}
 }
 
 func (c *chatToolProgressEmitter) phase(toolProgressHandle, string) {}
 
 func (c *chatToolProgressEmitter) close(handle toolProgressHandle, _ string, details map[string]any, result toolProgressResult, status, reason string) {
-	c.streamer.emitTinfoilEventMarker(handle.id, status, details, reason, result.sources, result.pii)
+	c.streamer.emitTinfoilEventMarker(handle.id, status, details, reason, result.sources, result.pii, result.promptInjection)
 }
 
 // responsesToolProgressEmitter surfaces router-owned tool progress on
@@ -272,7 +322,7 @@ func (r *responsesToolProgressEmitter) close(handle toolProgressHandle, toolName
 			action["sources"] = sources
 		}
 	}
-	r.streamer.closeWebSearchCallItem(handle.id, handle.outputIndex, action, status, reason, result.pii)
+	r.streamer.closeWebSearchCallItem(handle.id, handle.outputIndex, action, status, reason, result.pii, result.promptInjection)
 }
 
 // resolveStreamingRouterToolCall runs the per-iteration argument-coercion,
@@ -320,11 +370,17 @@ func resolveStreamingRouterToolCall(
 			debugLogf("toolruntime:%s %s tool.error name=%s elapsed=%s err=%v", traceID, tracePhase, call.name, time.Since(tstart), err)
 		}
 		output = humanizeToolArgError(call.name, err, call.arguments)
-		record.errorReason = publicToolErrorReason(call.name, err)
+		record.errorReason = execution.errorCode
+		if record.errorReason == "" {
+			record.errorReason = publicToolErrorReason(call.name, err)
+		}
+		record.promptInjection = execution.promptInjection
 	} else {
 		record.resultSources = execution.sources
 		record.resultURLs = toolCallSourceURLs(record.resultSources)
 		record.pii = execution.pii
+		record.promptInjection = execution.promptInjection
+		record.fetchOutcomes = execution.fetchOutcomes
 		if traceID != "" {
 			debugLogf("toolruntime:%s %s tool.result name=%s elapsed=%s output_len=%d urls=%v preview=%q",
 				traceID, tracePhase, call.name, time.Since(tstart), len(output), record.resultURLs, debugPreview(output, 400))

@@ -655,8 +655,8 @@ func (s *responsesStreamer) forwardEvent(eventType string, event map[string]any)
 // opt-in marker channel is used. Anything the spec has no slot for (error
 // codes, PII masking) rides on the `_tinfoil` sidecar of the terminal
 // `web_search_call` item.
-func (s *responsesStreamer) executeTool(ctx context.Context, registry *sessionRegistry, call toolCall) (toolExecution, error) {
-	return executeToolWithProgress(ctx, registry, s.citations, &responsesToolProgressEmitter{streamer: s}, call)
+func (s *responsesStreamer) executeTool(ctx context.Context, registry *sessionRegistry, call toolCall, screening bool) (toolExecution, error) {
+	return executeToolWithProgress(ctx, registry, s.citations, &responsesToolProgressEmitter{streamer: s}, call, screening)
 }
 
 // openWebSearchCallItem emits response.output_item.added for a
@@ -697,8 +697,8 @@ func (s *responsesStreamer) emitToolCallPhase(eventType, itemID string, outputIn
 // router-owned web_search_call item with the given terminal status. Any
 // error code or PII masking report rides on the `_tinfoil` sidecar the
 // spec has no slot for.
-func (s *responsesStreamer) closeWebSearchCallItem(id string, outputIndex int, action map[string]any, status, errorCode string, pii *piiCheckResult) {
-	item := webSearchCallEvent(id, status, errorCode, action, pii)
+func (s *responsesStreamer) closeWebSearchCallItem(id string, outputIndex int, action map[string]any, status, errorCode string, pii *piiCheckResult, promptInjection *promptInjectionResult) {
+	item := webSearchCallEvent(id, status, errorCode, action, pii, promptInjection)
 	s.emitEvent("response.output_item.done", map[string]any{
 		"type":         "response.output_item.done",
 		"output_index": outputIndex,
@@ -919,7 +919,7 @@ func runResponsesStreaming(
 			output := resolveStreamingRouterToolCall(
 				ctx, call, searchOpts, toolSchemas, streamer.toolCalls,
 				func(ctx context.Context, call toolCall) (toolExecution, error) {
-					return streamer.executeTool(ctx, registry, call)
+					return streamer.executeTool(ctx, registry, call, searchOpts.screensInjection())
 				},
 				"", "",
 			)
