@@ -263,7 +263,7 @@ func executeRouterToolCall(
 	output, structured, err := callTool(ctx, session, registry.dispatchName(call.name), call.arguments)
 	billing := piiBillingFromStructured(call.name, structured, err)
 	if isWebSearchTool(call.name) {
-		structured, err = enforceFailClosedMetadata(opts.failClosed(), structured, err)
+		structured, err = enforceScreening(opts.screensInjection(), structured, err)
 	}
 	record := toolCallRecord{
 		name:       call.name,

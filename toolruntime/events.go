@@ -132,12 +132,10 @@ type toolCallRecord struct {
 const (
 	injectionErrorCodeUnavailable = "injection_check_unavailable"
 	injectionErrorCodeBlocked     = "prompt_injection_blocked"
+	piiErrorCodeUnavailable       = "pii_check_unavailable"
 	injectionStatusPassed         = "passed"
-	injectionStatusPartial        = "partial"
 	injectionStatusBlocked        = "blocked"
-	injectionStatusUnchecked      = "unchecked"
 	injectionStatusUnavailable    = "unavailable"
-	injectionStatusDisabled       = "disabled"
 )
 
 type promptInjectionResult struct {
@@ -145,7 +143,6 @@ type promptInjectionResult struct {
 	hasCounts bool
 	passed    int
 	blocked   int
-	unchecked int
 }
 
 type fetchURLOutcome struct {
@@ -168,12 +165,10 @@ func promptInjectionFromStructured(structured any) *promptInjectionResult {
 	result := &promptInjectionResult{status: status}
 	passed, hasPassed := intValue(raw["passed"])
 	blocked, hasBlocked := intValue(raw["blocked"])
-	unchecked, hasUnchecked := intValue(raw["unchecked"])
-	if hasPassed || hasBlocked || hasUnchecked {
+	if hasPassed || hasBlocked {
 		result.hasCounts = true
 		result.passed = passed
 		result.blocked = blocked
-		result.unchecked = unchecked
 	}
 	return result
 }
@@ -234,7 +229,6 @@ func encodePromptInjectionResult(pi *promptInjectionResult) map[string]any {
 	if pi.hasCounts {
 		encoded["passed"] = pi.passed
 		encoded["blocked"] = pi.blocked
-		encoded["unchecked"] = pi.unchecked
 	}
 	return encoded
 }
@@ -243,9 +237,13 @@ func publicToolFailureMetadata(toolName string, structured any, err error) (stri
 	if err == nil {
 		return "", nil
 	}
-	if structuredErrorCode(structured) == injectionErrorCodeUnavailable {
+	switch structuredErrorCode(structured) {
+	case injectionErrorCodeUnavailable:
 		debugLogf("toolruntime: %s tool call failed closed: %v", toolName, err)
 		return injectionErrorCodeUnavailable, &promptInjectionResult{status: injectionStatusUnavailable}
+	case piiErrorCodeUnavailable:
+		debugLogf("toolruntime: %s tool call failed closed: %v", toolName, err)
+		return piiErrorCodeUnavailable, nil
 	}
 	return publicToolErrorReason(toolName, err), nil
 }

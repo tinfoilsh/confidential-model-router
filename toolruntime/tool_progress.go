@@ -15,12 +15,16 @@ import (
 
 var errInjectionCheckUnavailable = errors.New("prompt injection check unavailable")
 
-func enforceFailClosedMetadata(failClosed bool, structured any, err error) (any, error) {
-	if err != nil || !failClosed {
+// enforceScreening withholds a web search tool result when prompt-injection
+// screening is on and the websearch server does not report the result
+// screened, so a server that skipped the check cannot hand the model
+// unscreened content.
+func enforceScreening(screening bool, structured any, err error) (any, error) {
+	if err != nil || !screening {
 		return structured, err
 	}
 	pi := promptInjectionFromStructured(structured)
-	if pi == nil || (pi.status != injectionStatusPassed && pi.status != injectionStatusBlocked) || pi.unchecked > 0 {
+	if pi == nil || (pi.status != injectionStatusPassed && pi.status != injectionStatusBlocked) {
 		return map[string]any{"error_code": injectionErrorCodeUnavailable}, errInjectionCheckUnavailable
 	}
 	return structured, nil
@@ -127,7 +131,7 @@ func executeToolWithProgress(
 	state *citations.State,
 	emitter toolProgressEmitter,
 	call toolCall,
-	failClosed bool,
+	screening bool,
 ) (toolExecution, error) {
 	session, ok := registry.sessionFor(call.name)
 	if !ok {
@@ -139,10 +143,10 @@ func executeToolWithProgress(
 	switch {
 	case isRouterSearchToolName(call.name):
 		details := map[string]any{"type": "search", "query": stringValue(call.arguments["query"])}
-		return executeSingleToolWithProgress(ctx, session, state, emitter, call, dispatchName, phases, details, failClosed)
+		return executeSingleToolWithProgress(ctx, session, state, emitter, call, dispatchName, phases, details, screening)
 
 	case isRouterFetchToolName(call.name):
-		return executeFetchWithProgress(ctx, session, state, emitter, call, dispatchName, phases, failClosed)
+		return executeFetchWithProgress(ctx, session, state, emitter, call, dispatchName, phases, screening)
 
 	default:
 		output, structured, err := callTool(ctx, session, dispatchName, call.arguments)
@@ -165,7 +169,7 @@ func executeSingleToolWithProgress(
 	dispatchName string,
 	phases toolPhaseConfig,
 	details map[string]any,
-	failClosed bool,
+	screening bool,
 ) (toolExecution, error) {
 	id := phases.idPrefix + uuid.NewString()
 	handle := emitter.open(id, details)
@@ -175,7 +179,7 @@ func executeSingleToolWithProgress(
 
 	output, structured, err := callTool(ctx, session, dispatchName, call.arguments)
 	billing := piiBillingFromStructured(call.name, structured, err)
-	structured, err = enforceFailClosedMetadata(failClosed, structured, err)
+	structured, err = enforceScreening(screening, structured, err)
 	if err != nil {
 		reason, pi := publicToolFailureMetadata(call.name, structured, err)
 		emitter.close(handle, call.name, details, toolProgressResult{promptInjection: pi}, "failed", reason)
@@ -209,12 +213,12 @@ func executeFetchWithProgress(
 	call toolCall,
 	dispatchName string,
 	phases toolPhaseConfig,
-	failClosed bool,
+	screening bool,
 ) (toolExecution, error) {
 	urls := fetchArgumentURLs(call.arguments)
 	if len(urls) == 0 {
 		output, structured, err := callTool(ctx, session, dispatchName, call.arguments)
-		structured, err = enforceFailClosedMetadata(failClosed, structured, err)
+		structured, err = enforceScreening(screening, structured, err)
 		if err != nil {
 			reason, pi := publicToolFailureMetadata(call.name, structured, err)
 			return toolExecution{errorCode: reason, promptInjection: pi}, err
@@ -237,7 +241,7 @@ func executeFetchWithProgress(
 	}
 
 	output, structured, err := callTool(ctx, session, dispatchName, call.arguments)
-	structured, err = enforceFailClosedMetadata(failClosed, structured, err)
+	structured, err = enforceScreening(screening, structured, err)
 	if err != nil {
 		reason, pi := publicToolFailureMetadata(call.name, structured, err)
 		for i := range urls {
