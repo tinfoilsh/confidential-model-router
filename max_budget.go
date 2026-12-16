@@ -23,21 +23,20 @@ const (
 // A Max bearer is not a model credential. The control plane replaces it with
 // one while the subscriber is under every usage limit, so the answer is never
 // cached or reused.
-func (c *routeContextClient) admitMax(w http.ResponseWriter, r *http.Request) bool {
-	fail := func() bool {
-		writeError(w, manager.ErrServer.WithStatus(http.StatusServiceUnavailable).WithMessage("Could not check Max usage. Please retry."))
-		return false
+func (c *routeContextClient) admitMax(ctx context.Context, headers http.Header) *routeContextError {
+	fail := func() *routeContextError {
+		return &routeContextError{apiError: manager.ErrServer.WithStatus(http.StatusServiceUnavailable).WithMessage("Could not check Max usage. Please retry.")}
 	}
 	if c == nil || c.httpClient == nil || *usageReporterSecret == "" {
 		return fail()
 	}
 	body, err := json.Marshal(struct {
 		Token string `json:"token"`
-	}{manager.BearerToken(r.Header.Get("Authorization"))})
+	}{manager.BearerToken(headers.Get("Authorization"))})
 	if err != nil {
 		return fail()
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), maxAdmissionTimeout)
+	ctx, cancel := context.WithTimeout(ctx, maxAdmissionTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(c.endpoint, routeContextPath)+maxAdmissionPath, bytes.NewReader(body))
 	if err != nil {
@@ -60,14 +59,13 @@ func (c *routeContextClient) admitMax(w http.ResponseWriter, r *http.Request) bo
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:
+		denial := &routeContextError{apiError: manager.ErrRateLimited.WithMessage("Tinfoil Max allowance reached. Check usage in Billing.")}
 		if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(seconds))
+			denial.retryAfter = strconv.Itoa(seconds)
 		}
-		writeError(w, manager.ErrRateLimited.WithMessage("Tinfoil Max allowance reached. Check usage in Billing."))
-		return false
+		return denial
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest:
-		writeError(w, manager.ErrInvalidRequest.WithStatus(resp.StatusCode).WithMessage("Max access is unavailable for this request."))
-		return false
+		return &routeContextError{apiError: manager.ErrInvalidRequest.WithStatus(resp.StatusCode).WithMessage("Max access is unavailable for this request.")}
 	case http.StatusOK:
 		var grant struct {
 			Token string `json:"token"`
@@ -75,8 +73,8 @@ func (c *routeContextClient) admitMax(w http.ResponseWriter, r *http.Request) bo
 		if json.NewDecoder(io.LimitReader(resp.Body, routeContextResponseLimit)).Decode(&grant) != nil || grant.Token == "" {
 			return fail()
 		}
-		r.Header.Set("Authorization", "Bearer "+grant.Token)
-		return true
+		headers.Set("Authorization", "Bearer "+grant.Token)
+		return nil
 	default:
 		return fail()
 	}
