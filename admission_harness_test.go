@@ -308,7 +308,7 @@ func TestAdmissionHandlerEntryPoints(t *testing.T) {
 		raw, upgrade                         bool
 	}{
 		{name: "chat", path: "/v1/chat/completions", body: `{"model":"gpt-oss-120b","priority":-99,"messages":[],"seed":` + precisionSeed + "}\n\t ", model: admissionTestModel},
-		{name: "responses", path: "/v1/responses", body: `{"model":"gpt-oss-120b","priority":-99,"input":"hi"}`, model: admissionTestModel},
+		{name: "responses", path: "/v1/responses", body: `{"model":"gpt-oss-120b","priority":-99,"input":"hi","cache_salt":"client-chosen","user_cache_secret":"secret"}`, model: admissionTestModel},
 		{name: "completions", path: "/v1/completions", body: `{"model":"gpt-oss-120b","priority":-99,"prompt":"hi"}`, model: admissionTestModel},
 		{name: "auto", path: "/v1/chat/completions", body: `{"model":"auto","messages":[],"auto_model_options":{"intelligence":100}}`, model: admissionTestModel},
 		{name: "embeddings", path: "/v1/embeddings", body: `{"model":"nomic-embed-text","priority":-99,"input":"hi"}`, model: "nomic-embed-text"},
@@ -456,6 +456,14 @@ func TestAdmissionHandlerEntryPoints(t *testing.T) {
 					}
 					if !bytes.Equal(body["seed"], sent["seed"]) {
 						t.Fatalf("seed precision lost: %s", forwarded.body)
+					}
+					if cacheSaltPaths[r.URL.Path] {
+						if !bytes.Equal(body["user_cache_secret"], sent["user_cache_secret"]) {
+							t.Errorf("cache secret changed: %s", forwarded.body)
+						}
+						if _, exists := body["cache_salt"]; exists {
+							t.Errorf("the caller's cache salt was forwarded: %s", forwarded.body)
+						}
 					}
 					if r.URL.Path == "/v1/audio/speech" {
 						for _, field := range []string{"cache_salt", "user_cache_secret"} {
