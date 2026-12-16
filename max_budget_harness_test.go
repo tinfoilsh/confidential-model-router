@@ -7,12 +7,53 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/tinfoilsh/confidential-model-router/manager"
 	usagereporting "github.com/tinfoilsh/usage-reporting-go"
 )
+
+func TestMaxInputTokensExchangesBeforeTokenizing(t *testing.T) {
+	old := *usageReporterSecret
+	*usageReporterSecret = "test-secret"
+	t.Cleanup(func() { *usageReporterSecret = old })
+	var calls atomic.Int64
+	var exhausted atomic.Bool
+	_, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != maxAdmissionPath {
+			t.Errorf("unexpected lookup %s", r.URL.Path)
+		}
+		if exhausted.Load() {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		io.WriteString(w, `{"token":"model-credential"}`)
+	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != tokenizePath || r.Header.Get("Authorization") != "Bearer model-credential" {
+			t.Error("tokenizer did not receive the model credential")
+		}
+		io.WriteString(w, `{"count":17}`)
+	}), "", false)
+	token := accessTokenForTest(`{"typ":"at+jwt"}`, `{"sub":"user","plan":"max","aud":"https://inference.tinfoil.sh/max"}`)
+	count := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, admissionRequest(path, `{"model":"gpt-oss-120b","messages":[],"input":"hello"}`, token))
+		return rec
+	}
+	for _, path := range []string{chatInputTokensPath, responsesInputTokensPath} {
+		if rec := count(path); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"input_tokens":17`) {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	exhausted.Store(true)
+	if rec := count(chatInputTokensPath); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "60" || calls.Load() != 2 {
+		t.Fatalf("denial: %d %v, tokenizer calls: %d", rec.Code, rec.Header(), calls.Load())
+	}
+}
 
 func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
 	old := *usageReporterSecret

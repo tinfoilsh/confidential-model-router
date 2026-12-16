@@ -158,7 +158,7 @@ func (c *routeContextClient) Lookup(ctx context.Context, apiKey, model string) (
 		return routeContext{}, &routeContextError{apiError: manager.ErrInvalidRequest.WithParam("model").WithMessage(manager.ErrMsgMissingParam, "model")}
 	}
 	if claims := accessTokenClaims(apiKey); claims.Sub != "" {
-		return routeContext{includedMax: claims.Plan == maxPlan && claims.Billing == ""}, nil
+		return routeContext{includedMax: claims.includedMax()}, nil
 	}
 	if c == nil {
 		return routeContextUnavailable(model, "configuration"), nil

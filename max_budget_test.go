@@ -33,7 +33,11 @@ func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		req.Header.Set("Authorization", "Bearer client")
 		w := httptest.NewRecorder()
-		allowed := client.admitMax(w, req)
+		denial := client.admitMax(req.Context(), req.Header)
+		if denial != nil {
+			denial.write(w)
+		}
+		allowed := denial == nil
 		if allowed != (status == http.StatusOK) || allowed != (req.Header.Get("Authorization") == "Bearer dispatch") {
 			t.Fatalf("status %d: unexpected admission %v", status, allowed)
 		}
