@@ -327,8 +327,8 @@ github.com/tinfoilsh/encrypted-http-body-protocol v0.8.0 h1:U1hKhf5ZT62P3OAC3n+b
 github.com/tinfoilsh/encrypted-http-body-protocol v0.8.0/go.mod h1:zF6e0gesDXC8AkrVWs7BxiRZV2xF5jgqH2rljdaGOk8=
 github.com/tinfoilsh/go-sev-guest v0.0.0-20261118213236-e9f4702918d3 h1:sOikMRm+6K28/usr27tQom/2YBiTQzMN3xwX+iXkxi0=
 github.com/tinfoilsh/go-sev-guest v0.0.0-20261118213236-e9f4702918d3/go.mod h1:2L/TPoX4xeq44MkhftLSU6JBpdwzLPIsFvijrGKKe1s=
-github.com/tinfoilsh/tinfoil-go v0.18.1 h1:u+ZuiOp5MKPuFNoq8aBmFCnoqgZdD9Ha7HK9TfmoVRI=
-github.com/tinfoilsh/tinfoil-go v0.18.1/go.mod h1:PR6ggOuSdn4WpzQCXISGZ+pywwslbxlF3nWvd4i/VsI=
+github.com/tinfoilsh/tinfoil-go v0.18.3 h1:rYxWyD0i3SX0x/DBcrYq2BO5GwoQKChe9zFrE4w0KEY=
+github.com/tinfoilsh/tinfoil-go v0.18.3/go.mod h1:v6LXefcSlVF6bCS1Hb7ldDCdgLTw5LcBCfAAz7frZhQ=
 github.com/tinfoilsh/usage-reporting-go v0.1.4 h1:RS2DhXG6VitnlZb2628gqO16ZU1NxGJ1gQdqzlp50Es=
 github.com/tinfoilsh/usage-reporting-go v0.1.4/go.mod h1:1lXVGmDbEmlAdUo+0YPsUYuFVtr74xycCs0K4fSnwYs=
 github.com/tink-crypto/tink-go-awskms/v3 v3.0.0 h1:XSohRhCkXAVI0iaCnWB/GS05TEmpnKurQmzaY1jzt3Y=
