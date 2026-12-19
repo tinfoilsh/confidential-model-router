@@ -105,26 +105,27 @@ would go.
 ## Load cap by prompt work
 
 `cache_route.max_pending_prompt_tokens`, for a model that keys by
-conversation, measures the load cap in the prompt tokens a replica has still
-to compute: the engine's `vllm:remaining_uncached_prefill_tokens`, summed
-over its running and queued requests at each metrics poll. A replica is over
-the cap for a first turn, whose history holds only the caller's messages,
-when the figure exceeds the member's value. For a later turn the bound is
-that value plus the request's own prompt, at four bytes a token: a
-conversation leaves its replica only when the wait there exceeds computing
-its prompt again elsewhere. A request that no replica is within the cap for
-stays on the first replica of its order.
+conversation, adds a second test to the load cap of a request that walks a
+conversation key's order: the prompt tokens the replica has still to compute,
+the engine's `vllm:remaining_uncached_prefill_tokens` summed over its running
+and queued requests at each metrics poll. The replica must be within
+`max_inflight_delta` as before and, for a first turn, whose history holds
+only the caller's messages, have no more pending tokens than the member's
+value. For a later turn the bound is that value plus the request's own
+prompt: a conversation leaves its replica only when the wait there exceeds
+computing its prompt again elsewhere. When every replica within the in-flight
+cap is over the bound, the one of them with the least pending serves.
 
 The engine does not count a request it has not queued yet, so the router adds
-to the figure the prompts of its own streamed requests to the replica that
-have produced no token yet: from dispatch to the first generated token or to
-the end of the request, and at most 1,048,576 tokens each. A request the
-engine already counts is counted twice until its first token. Requests that
-are not streamed, and those the tool loop sends, are in the engine's figure
-alone.
+to the figure the prompts of its own requests to the replica: from selection
+to the first generated token of a streamed response, or until the request
+ends, and at most 1,048,576 tokens each. A prompt counts by its text, at four
+bytes a token, without images, audio or files. A request the engine already
+counts is counted twice until then. The requests of the tool loop, and a
+request on the replica that retries it after another failed, are in the
+engine's figure alone.
 
 A replica without a figure from the last 15 seconds is judged by
-`max_inflight_delta` as before: an engine that does not export the gauge, a
+`max_inflight_delta` alone: an engine that does not export the gauge, a
 failed poll, or a model without an overload policy, since the policy is what
-starts the poll. A replica with a figure is not held to the in-flight cap, in
-the decision or at selection.
+starts the poll.
