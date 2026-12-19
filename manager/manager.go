@@ -201,7 +201,7 @@ type EnclaveManager struct {
 	unknownModelReporter *billing.UnknownModelReporter
 	usageContextSecret   string
 	cacheRouteShadow     *cacheroute.Shadow
-	promptTurns          *promptTurns
+	prompts              *promptMemory
 	refreshInterval      time.Duration
 	stateMu              sync.Mutex
 	errors               []string
@@ -650,7 +650,7 @@ func NewEnclaveManager(configFile []byte, controlPlaneURL string, usageReporterI
 		unknownModelReporter: billing.NewUnknownModelReporter(controlPlaneURL, usageReporterID, usageReporterSecret),
 		usageContextSecret:   usageContextSecret,
 		cacheRouteShadow:     cacheroute.NewShadow(nil),
-		promptTurns:          newPromptTurns(promptTurnsKept),
+		prompts:              newPromptMemory(promptsKept),
 		refreshInterval:      refreshInterval,
 		debug:                debug,
 	}

@@ -2,12 +2,15 @@ package manager
 
 import (
 	"container/list"
+	"context"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/tinfoilsh/confidential-model-router/cacheroute"
+	"github.com/tinfoilsh/confidential-model-router/tokencount"
 )
 
 // Placement by prompt work. On an enforced cache-route pool that sets
@@ -17,8 +20,8 @@ import (
 // one. Its score on a replica, lower being better, is the sum of
 //
 //   - pending, the prompt tokens that the replica has still to compute: what
-//     its engine reported at the last sample of its metrics page, with what
-//     the router forwarded to it since;
+//     its engine reported at the last sample of its metrics page, with the
+//     requests that the router forwarded to it and still counts;
 //   - own, the router's estimate of what the request has to compute there;
 //   - for a heavy request, one that has at least heavyPromptTokens to compute
 //     wherever it goes, heavyRunningTokens for each request that the replica
@@ -40,16 +43,27 @@ const (
 	// lower for a request to leave the replica that selection chose: about
 	// the prompt tokens that an engine computes in one step.
 	promptWorkMargin = 8192
-	// leastPromptWork is what a request is taken to compute at the least.
-	leastPromptWork = 16
+	// leastPromptWork is what a request is taken to compute at the least,
+	// and mostPromptTokens the most that its prompt is taken to hold: no
+	// model serves a longer context.
+	leastPromptWork  = 16
+	mostPromptTokens = 1 << 20
 	// promptWorkMaxAge is how long ago the router may have asked for a
 	// replica's report for requests to be weighed by it: the poll interval
 	// with room for one slow poll. A large prompt is computed in seconds,
 	// so an older figure says little.
 	promptWorkMaxAge = 3 * time.Second
-	// promptTurnsKept bounds the requests that the router remembers the
-	// prompt and the replica of.
-	promptTurnsKept = 1 << 16
+	// promptChargeHold is for how long after it forwards a request the
+	// router counts the request beside the engine's figure. It is an
+	// estimate of the time that a replica takes to receive, parse and
+	// tokenize a large prompt before its engine queues it and reports it.
+	promptChargeHold = 2 * time.Second
+	// cachedShareWeight is the weight of the latest response in the cached
+	// share that the router keeps for a routing key.
+	cachedShareWeight = 0.2
+	// promptsKept bounds the prompts that the router remembers the replica
+	// of, and the routing keys that it keeps a cached share for.
+	promptsKept = 1 << 16
 )
 
 // The labels of PromptWorkPlacementsTotal: the size of a request that is
@@ -66,47 +80,79 @@ const (
 	promptWorkUnreported = "unreported"
 )
 
+// promptCharge is a request that the router forwarded to a replica: the
+// tokens that it took the request to compute there and when it forwarded it.
+type promptCharge struct {
+	tokens float64
+	at     time.Time
+}
+
 // promptLoad is what the router knows of the prompt tokens that a replica
 // has still to compute.
 type promptLoad struct {
 	mu sync.Mutex
-	// forwarded counts the tokens that the router took every request it
-	// sent the replica to compute there.
-	forwarded float64
+	// charged holds the requests that the router forwarded to the replica
+	// and counts beside the engine's figure: each until the replica has
+	// computed its prompt or the request ends, and no longer than until a
+	// sample that the router asked for promptChargeHold after it forwarded
+	// the request, which is taken to hold it. Until then a request may be
+	// counted twice, and is never missed.
+	charged map[*PromptWork]promptCharge
 	// reported is the engine's figure at the last sample of its metrics
 	// page and holds the requests that it ran and queued then. sampledAt is
-	// when the router asked for the page and sampledForwarded what
-	// forwarded was then. reports is false when the page lacked the figure.
-	reported, holds  float64
-	sampledForwarded float64
-	sampledAt        time.Time
-	reports          bool
+	// when the router asked for the page. reports is false when the page
+	// lacked the figure.
+	reported, holds float64
+	sampledAt       time.Time
+	reports         bool
 }
 
-// charge counts tokens that the router forwards to the replica.
-func (l *promptLoad) charge(tokens float64) {
+// charge counts the tokens of w, which the router forwards to the replica.
+func (l *promptLoad) charge(w *PromptWork, tokens float64, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.forwarded += tokens
+	if l.charged == nil {
+		l.charged = map[*PromptWork]promptCharge{}
+	}
+	l.charged[w] = promptCharge{tokens: tokens, at: now}
 }
 
-// sent returns the tokens forwarded to the replica so far.
-func (l *promptLoad) sent() float64 {
+// release stops counting w beside the engine's figure.
+func (l *promptLoad) release(w *PromptWork) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.forwarded
+	delete(l.charged, w)
 }
 
-// record takes a sample of the replica's metrics page, asked for at asked,
-// when sent tokens had been forwarded. What the router forwards while the
-// replica answers may be missing in the page: it counts as forwarded since,
-// and the sample is as old as the question.
-func (l *promptLoad) record(counts requestCounts, sent float64, asked time.Time) {
+// record takes a sample of the replica's metrics page that the router asked
+// for at asked. The sample is as old as the question.
+func (l *promptLoad) record(counts requestCounts, asked time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.reported, l.reports = counts.pending, counts.hasPending
 	l.holds = counts.running + counts.waiting
-	l.sampledForwarded, l.sampledAt = sent, asked
+	l.sampledAt = asked
+	for w, charge := range l.charged {
+		if asked.Sub(charge.at) >= promptChargeHold {
+			delete(l.charged, w)
+		}
+	}
+}
+
+// forwarded is the tokens of the requests that the router counts beside the
+// engine's figure.
+func (l *promptLoad) forwarded() float64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.forwardedLocked()
+}
+
+func (l *promptLoad) forwardedLocked() float64 {
+	var tokens float64
+	for _, charge := range l.charged {
+		tokens += charge.tokens
+	}
+	return tokens
 }
 
 // pending returns the prompt tokens that the replica has still to compute
@@ -121,7 +167,51 @@ func (l *promptLoad) pending(now time.Time) (tokens, holds float64, unusable str
 	case !l.reports:
 		return 0, 0, promptWorkUnreported
 	}
-	return l.reported + l.forwarded - l.sampledForwarded, l.holds, ""
+	return l.reported + l.forwardedLocked(), l.holds, ""
+}
+
+// recent keeps a value for each of the limit keys that were written last.
+type recent[K comparable, V any] struct {
+	limit   int
+	entries map[K]*list.Element
+	// written orders the entries, the one written last in front.
+	written *list.List
+}
+
+type recentEntry[K comparable, V any] struct {
+	key   K
+	value V
+}
+
+func newRecent[K comparable, V any](limit int) *recent[K, V] {
+	return &recent[K, V]{limit: limit, entries: map[K]*list.Element{}, written: list.New()}
+}
+
+func (r *recent[K, V]) get(key K) (value V, ok bool) {
+	if entry := r.entries[key]; entry != nil {
+		return entry.Value.(*recentEntry[K, V]).value, true
+	}
+	return value, false
+}
+
+func (r *recent[K, V]) put(key K, value V) {
+	if entry := r.entries[key]; entry != nil {
+		entry.Value.(*recentEntry[K, V]).value = value
+		r.written.MoveToFront(entry)
+		return
+	}
+	if len(r.entries) >= r.limit {
+		oldest := r.written.Back()
+		delete(r.entries, r.written.Remove(oldest).(*recentEntry[K, V]).key)
+	}
+	r.entries[key] = r.written.PushFront(&recentEntry[K, V]{key, value})
+}
+
+func (r *recent[K, V]) forget(key K) {
+	if entry := r.entries[key]; entry != nil {
+		r.written.Remove(entry)
+		delete(r.entries, key)
+	}
 }
 
 // promptTurn is a request that the router forwarded: the tokens of its
@@ -131,111 +221,122 @@ type promptTurn struct {
 	host   string
 }
 
-// promptTurnKey names a prompt in promptTurns. The routing key scopes it to
-// its caller, so that equal prompts of two callers stay apart.
-type promptTurnKey struct {
+// promptKey names the prompts of one routing key of a model, which scopes
+// them to their caller: equal prompts of two callers stay apart.
+type promptKey struct {
 	model string
 	key   cacheroute.Key
-	turn  uint64
 }
 
-type promptTurnEntry struct {
-	key  promptTurnKey
-	turn promptTurn
+// promptTurnKey names one prompt, by its hash.
+type promptTurnKey struct {
+	promptKey
+	turn uint64
 }
 
-// promptTurns remembers the latest keyed requests that the router forwarded,
-// each by its whole prompt, to tell what a request that continues one of
-// them has cached and where. It holds limit requests, of this router alone,
-// and is lost when the router stops. Nothing in it leaves the process.
-type promptTurns struct {
-	mu      sync.Mutex
-	limit   int
-	entries map[promptTurnKey]*list.Element
-	// written orders the entries, the one written last in front.
-	written *list.List
+// promptMemory is what the router remembers to estimate what a request has
+// cached and where. turns holds the latest keyed requests that it forwarded,
+// each by its whole prompt, to tell the request that another continues.
+// shares holds, for a routing key, a moving mean of the part of the prompt
+// that the key's first replica had cached for the requests that continued
+// none. Each holds limit entries, of this router's requests alone, and is
+// lost when the router stops. Nothing in them leaves the process.
+type promptMemory struct {
+	mu     sync.Mutex
+	turns  *recent[promptTurnKey, promptTurn]
+	shares *recent[promptKey, float64]
 }
 
-func newPromptTurns(limit int) *promptTurns {
-	return &promptTurns{limit: limit, entries: map[promptTurnKey]*list.Element{}, written: list.New()}
+func newPromptMemory(limit int) *promptMemory {
+	return &promptMemory{turns: newRecent[promptTurnKey, promptTurn](limit), shares: newRecent[promptKey, float64](limit)}
 }
 
-// last returns the request that req continues: the one whose whole prompt
-// is the longest start of req's prompt.
-func (t *promptTurns) last(model string, req *cacheroute.Request) (promptTurnKey, promptTurn, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+// recall returns the request that req continues, the one whose whole prompt
+// is the longest start of req's prompt, and the cached share of req's
+// routing key, 0 before the first response that tells it.
+func (m *promptMemory) recall(model string, req *cacheroute.Request) (continues promptTurnKey, last promptTurn, continued bool, share float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	share, _ = m.shares.get(promptKey{model, req.Key})
 	for _, turn := range slices.Backward(req.Turns) {
-		key := promptTurnKey{model, req.Key, turn}
-		if entry := t.entries[key]; entry != nil {
-			return key, entry.Value.(*promptTurnEntry).turn, true
+		key := promptTurnKey{promptKey{model, req.Key}, turn}
+		if last, continued = m.turns.get(key); continued {
+			return key, last, true, share
 		}
 	}
-	return promptTurnKey{}, promptTurn{}, false
+	return promptTurnKey{}, promptTurn{}, false, share
 }
 
-// put records a request under key, in place of the one that it continues.
-func (t *promptTurns) put(key, continues promptTurnKey, turn promptTurn) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if entry := t.entries[continues]; entry != nil {
-		t.written.Remove(entry)
-		delete(t.entries, continues)
+// forwarded records a request under key, in place of the one that it
+// continues.
+func (m *promptMemory) forwarded(key, continues promptTurnKey, turn promptTurn) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.turns.forget(continues)
+	m.turns.put(key, turn)
+}
+
+// learned takes the cached share of one response into the mean of key.
+func (m *promptMemory) learned(key promptKey, share float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if mean, known := m.shares.get(key); known {
+		share = (1-cachedShareWeight)*mean + cachedShareWeight*share
 	}
-	if entry := t.entries[key]; entry != nil {
-		entry.Value.(*promptTurnEntry).turn = turn
-		t.written.MoveToFront(entry)
-		return
-	}
-	if len(t.entries) >= t.limit {
-		oldest := t.written.Back()
-		delete(t.entries, t.written.Remove(oldest).(*promptTurnEntry).key)
-	}
-	t.entries[key] = t.written.PushFront(&promptTurnEntry{key, turn})
+	m.shares.put(key, share)
 }
 
 // PromptWork places one request by prompt work. A nil PromptWork is of a
 // request that is not placed by it, and its methods do nothing.
 type PromptWork struct {
-	turns *promptTurns
-	model string
-	req   *cacheroute.Request
+	memory *promptMemory
+	model  string
+	req    *cacheroute.Request
 	// tokens is the request's prompt.
 	tokens float64
 	// last is the request that this one continues, recorded under
-	// continues: its host is "" when the router forwarded none.
+	// continues, when continued is set.
 	last      promptTurn
 	continues promptTurnKey
-	// home is set for a later turn of a conversation that the router has no
-	// request of: another router or an earlier process forwarded its turns,
-	// or they left the table. It is the replica that the request's key ranks
-	// first, where those turns are taken to have gone.
-	home string
+	continued bool
+	// home is the replica that the request's key ranks first, "" for a
+	// request without a cache-route decision, and share the part of the
+	// prompt that home is taken to have cached for a request of the key
+	// that continues none.
+	home  string
+	share float64
 	// heavy is set when the request has at least heavyPromptTokens to
 	// compute on every replica that it may go to.
 	heavy bool
-	// enclave is the replica that selection charged with the request and
-	// outcome how it was decided.
+	// enclave is the replica that the request is sent to and outcome how
+	// that was decided. charged is set while the request counts as prompt
+	// work of enclave, and learns when its usage tells the cached share of
+	// its key.
 	enclave *Enclave
 	outcome string
+	charged bool
+	learns  bool
 }
 
 // PromptWork returns what places a request of model by prompt work, nil when
 // the model's settings s do not ask for it. d is the request's cache-route
 // decision, nil for a request without one.
 func (em *EnclaveManager) PromptWork(model string, req *cacheroute.Request, d *cacheroute.Decision, s cacheroute.Settings) *PromptWork {
-	if em.promptTurns == nil || req == nil || !s.PlacesByWork {
+	if em.prompts == nil || req == nil || !s.PlacesByWork {
 		return nil
 	}
 	w := &PromptWork{
-		turns:   em.promptTurns,
+		memory:  em.prompts,
 		model:   model,
 		req:     req,
-		tokens:  max(float64(req.PromptTokens), leastPromptWork),
+		tokens:  min(max(float64(req.PromptTokens), leastPromptWork), mostPromptTokens),
 		outcome: promptWorkKept,
 	}
-	var continued bool
-	if w.continues, w.last, continued = em.promptTurns.last(model, req); !continued && req.Answered && d != nil {
+	if req.Outcome != cacheroute.OutcomeKeyed {
+		return w
+	}
+	w.continues, w.last, w.continued, w.share = em.prompts.recall(model, req)
+	if d != nil {
 		w.home = d.Home()
 	}
 	return w
@@ -243,14 +344,14 @@ func (em *EnclaveManager) PromptWork(model string, req *cacheroute.Request, d *c
 
 // own is the prompt tokens that the request is taken to have to compute on
 // host: what its prompt grew by on the replica that the request it continues
-// went to, the least on the replica where turns that the router missed are
-// taken to have gone, and its whole prompt on any other.
+// went to, the part that the key's first replica is not taken to have cached
+// on that replica, and its whole prompt on any other.
 func (w *PromptWork) own(host string) float64 {
-	switch host {
-	case w.last.host:
+	switch {
+	case w.continued && host == w.last.host:
 		return max(w.tokens-w.last.tokens, leastPromptWork)
-	case w.home:
-		return leastPromptWork
+	case w.home != "" && host == w.home:
+		return max(math.Floor(w.tokens*(1-w.share)), leastPromptWork)
 	}
 	return w.tokens
 }
@@ -340,15 +441,26 @@ func (w *PromptWork) place(chosen *Enclave, candidates []*Enclave, order []strin
 	return best
 }
 
-// charge counts the request's own tokens on e as prompt work of e, which
-// selection chose for it.
+// charge counts the request's own tokens on e as prompt work of e, which the
+// request is sent to, and no longer on the replica it was sent to before.
 func (w *PromptWork) charge(e *Enclave) {
 	if w == nil {
 		return
 	}
+	w.release()
 	w.enclave = e
+	w.learns = w.home != "" && !w.continued && e.host == w.home
 	if e.metrics != nil {
-		e.metrics.prompts.charge(w.own(e.host))
+		e.metrics.prompts.charge(w, w.own(e.host), time.Now())
+		w.charged = true
+	}
+}
+
+// release stops counting the request as prompt work of its replica.
+func (w *PromptWork) release() {
+	if w.charged {
+		w.enclave.metrics.prompts.release(w)
+		w.charged = false
 	}
 }
 
@@ -367,7 +479,7 @@ func (w *PromptWork) Forwarded() {
 }
 
 // Retried records that the request is sent again, to next: the replica it
-// was first sent to did not serve it.
+// was first sent to did not serve it and has none of its work.
 func (w *PromptWork) Retried(next *Enclave) {
 	if w == nil {
 		return
@@ -376,11 +488,59 @@ func (w *PromptWork) Retried(next *Enclave) {
 	w.remember(next.host)
 }
 
+// Computed records that the replica has computed the request's prompt: its
+// engine no longer reports it, and the router no longer counts it.
+func (w *PromptWork) Computed() {
+	if w == nil {
+		return
+	}
+	w.release()
+}
+
+// Done records that the request ended, whatever its end: served, refused,
+// failed or canceled, it is no prompt work of its replica.
+func (w *PromptWork) Done() {
+	if w == nil {
+		return
+	}
+	w.release()
+}
+
 // remember records the request as the latest of its conversation, on host.
 func (w *PromptWork) remember(host string) {
 	if len(w.req.Turns) == 0 {
 		return
 	}
-	whole := promptTurnKey{w.model, w.req.Key, w.req.Turns[len(w.req.Turns)-1]}
-	w.turns.put(whole, w.continues, promptTurn{tokens: w.tokens, host: host})
+	whole := promptTurnKey{promptKey{w.model, w.req.Key}, w.req.Turns[len(w.req.Turns)-1]}
+	w.memory.forwarded(whole, w.continues, promptTurn{tokens: w.tokens, host: host})
+}
+
+// learn takes the usage of the request's response into the cached share of
+// its routing key, when the request continued no other and was served by the
+// key's first replica: what that replica had cached of such a prompt.
+func (w *PromptWork) learn(usage *tokencount.Usage) {
+	if w == nil || !w.learns || usage.PromptTokens <= 0 {
+		return
+	}
+	cached, known := usage.CachedPromptTokens()
+	if !known {
+		return
+	}
+	w.memory.learned(promptKey{w.model, w.req.Key}, float64(cached)/float64(usage.PromptTokens))
+}
+
+type promptWorkKey struct{}
+
+// WithPromptWork attaches w to ctx for the proxy's usage handler, which
+// alone sees a response's usage. Retried replays share it.
+func WithPromptWork(ctx context.Context, w *PromptWork) context.Context {
+	if w == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, promptWorkKey{}, w)
+}
+
+func promptWorkFrom(ctx context.Context) *PromptWork {
+	w, _ := ctx.Value(promptWorkKey{}).(*PromptWork)
+	return w
 }

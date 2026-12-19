@@ -39,8 +39,8 @@ var listOpen, listClose, objectOpen, objectClose = []byte{'['}, []byte{']'}, []b
 // hash of the prompt as it stood after each of its last promptTurnsCap
 // messages, tools and instructions included and the whole prompt last, so
 // that a prompt that extends another has the other's last turn among its
-// own. answered reports that one of the messages is the model's.
-func promptWork(body map[string]any, path string) (tokens int, turns []uint64, answered bool) {
+// own.
+func promptWork(body map[string]any, path string) (tokens int, turns []uint64) {
 	d := xxhash.New()
 	text := hashPrompt(d, body["tools"])
 	var messages any
@@ -62,11 +62,8 @@ func promptWork(body map[string]any, path string) (tokens int, turns []uint64, a
 		if i >= len(list)-promptTurnsCap {
 			turns = append(turns, d.Sum64())
 		}
-		if m, ok := message.(map[string]any); ok && (m["role"] == "assistant" || m["type"] == "function_call") {
-			answered = true
-		}
 	}
-	return text / promptBytesPerToken, turns, answered
+	return text / promptBytesPerToken, turns
 }
 
 // hashPrompt writes v to d as deterministic bytes: every leaf framed with

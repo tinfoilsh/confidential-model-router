@@ -6,6 +6,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,16 +29,22 @@ const (
 	waitingMetricName = "vllm:num_requests_waiting"
 	runningMetricName = "vllm:num_requests_running"
 	// pendingPromptMetricName is the prompt tokens that an engine has still
-	// to compute, in one series for each state of its requests: exactly for
-	// those that it runs, at the most for those that it has queued.
-	pendingPromptMetricName = "vllm:remaining_uncached_prefill_tokens"
+	// to compute, in one series for each state of its requests, named by
+	// pendingPromptStateLabel: exactly for those that it runs, at the most
+	// for those that it has queued.
+	pendingPromptMetricName  = "vllm:remaining_uncached_prefill_tokens"
+	pendingPromptStateLabel  = "state"
+	pendingPromptRunning     = "running"
+	pendingPromptQueued      = "queued"
+	pendingPromptLabelsSplit = "\x00"
 )
 
 type requestCounts struct {
 	waiting, running       float64
 	hasWaiting, hasRunning bool
 	// pending sums the series of pendingPromptMetricName, and hasPending
-	// is set when the engine reports them.
+	// is set when the engine reports them whole: a series for the requests
+	// that it runs and one for those that it has queued.
 	pending    float64
 	hasPending bool
 }
@@ -176,7 +184,7 @@ func (m *enclaveMetrics) run(ctx context.Context, interval time.Duration) {
 
 func (m *enclaveMetrics) scrape(ctx context.Context) {
 	defer m.publishPromptWork()
-	sent, asked := m.prompts.sent(), time.Now()
+	asked := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://%s/metrics", m.host), nil)
 	if err != nil {
 		log.WithFields(log.Fields{
@@ -215,7 +223,7 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 		}).Debugf("metrics parse failed: %v", err)
 		return
 	}
-	m.prompts.record(counts, sent, asked)
+	m.prompts.record(counts, asked)
 	log.WithFields(log.Fields{
 		"model":            m.model,
 		"enclave":          m.host,
@@ -292,6 +300,10 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 			*metric.present = true
 		}
 	}
+	// A figure that cannot be one, a series that comes twice or a state
+	// without its other make the engine one that reports none: its request
+	// counts stand.
+	states, series, whole := map[string]int{}, map[string]bool{}, true
 	for _, sample := range families[pendingPromptMetricName].GetMetric() {
 		value := math.NaN()
 		switch {
@@ -300,14 +312,27 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 		case sample.Untyped != nil:
 			value = sample.Untyped.GetValue()
 		}
-		// A figure that cannot be one makes the engine one that reports
-		// none: its request counts stand.
-		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
-			counts.pending, counts.hasPending = 0, false
+		var state string
+		labels := make([]string, 0, len(sample.GetLabel()))
+		for _, label := range sample.GetLabel() {
+			if label.GetName() == pendingPromptStateLabel {
+				state = label.GetValue()
+			}
+			labels = append(labels, label.GetName()+pendingPromptLabelsSplit+label.GetValue())
+		}
+		slices.Sort(labels)
+		id := strings.Join(labels, pendingPromptLabelsSplit)
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || series[id] {
+			whole = false
 			break
 		}
+		series[id] = true
+		states[state]++
 		counts.pending += value
-		counts.hasPending = true
+	}
+	counts.hasPending = whole && states[pendingPromptRunning] > 0 && states[pendingPromptRunning] == states[pendingPromptQueued]
+	if !counts.hasPending {
+		counts.pending = 0
 	}
 	return counts, nil
 }

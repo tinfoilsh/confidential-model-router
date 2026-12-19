@@ -421,6 +421,7 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 			}
 
 			promptUsageFrom(req.Context()).Record(usage)
+			promptWorkFrom(req.Context()).learn(usage)
 
 			// The websearch parent call is skipped like its billing event:
 			// the inner responder call re-enters the proxy and records its own.

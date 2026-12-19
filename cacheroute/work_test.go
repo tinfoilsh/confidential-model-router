@@ -44,15 +44,15 @@ func TestARequestIsReadForPromptWorkOnlyWhenItsModelPlacesByIt(t *testing.T) {
 	body := chat(message("system", strings.Repeat("s", 3000)), message("user", strings.Repeat("u", 3000)), message("assistant", "a"))
 
 	plain := ExtractRequest(body, "/v1/chat/completions", testSalt, SettingsFrom(&config.CacheRouteConfig{Mode: "enforced"}))
-	if plain.Outcome != OutcomeKeyed || plain.PromptTokens != 0 || plain.Turns != nil || plain.Answered {
-		t.Fatalf("without the setting: outcome %s, tokens %d, turns %v, answered %t", plain.Outcome, plain.PromptTokens, plain.Turns, plain.Answered)
+	if plain.Outcome != OutcomeKeyed || plain.PromptTokens != 0 || plain.Turns != nil {
+		t.Fatalf("without the setting: outcome %s, tokens %d, turns %v", plain.Outcome, plain.PromptTokens, plain.Turns)
 	}
 
 	placed := ExtractRequest(body, "/v1/chat/completions", testSalt, workSettings())
 	// The bytes of the three messages' contents, roles and member names,
 	// 3017 + 3015 + 21, at four bytes a token.
-	if placed.PromptTokens != 1513 || len(placed.Turns) != 3 || !placed.Answered {
-		t.Fatalf("with the setting: tokens %d, turns %v, answered %t", placed.PromptTokens, placed.Turns, placed.Answered)
+	if placed.PromptTokens != 1513 || len(placed.Turns) != 3 {
+		t.Fatalf("with the setting: tokens %d, turns %v", placed.PromptTokens, placed.Turns)
 	}
 	if placed.Key != plain.Key || placed.PromptBytes != plain.PromptBytes {
 		t.Fatal("the setting changed the routing key or the prompt size")
@@ -61,8 +61,8 @@ func TestARequestIsReadForPromptWorkOnlyWhenItsModelPlacesByIt(t *testing.T) {
 	// A request without a salt has no caller to keep its prompts apart by:
 	// its tokens are estimated and nothing else is kept of it.
 	unkeyed := ExtractRequest(body, "/v1/chat/completions", "", workSettings())
-	if unkeyed.Outcome != OutcomeNoSalt || unkeyed.PromptTokens != 1513 || unkeyed.Turns != nil || unkeyed.Answered {
-		t.Fatalf("no salt: outcome %s, tokens %d, turns %v, answered %t", unkeyed.Outcome, unkeyed.PromptTokens, unkeyed.Turns, unkeyed.Answered)
+	if unkeyed.Outcome != OutcomeNoSalt || unkeyed.PromptTokens != 1513 || unkeyed.Turns != nil {
+		t.Fatalf("no salt: outcome %s, tokens %d, turns %v", unkeyed.Outcome, unkeyed.PromptTokens, unkeyed.Turns)
 	}
 }
 
@@ -71,7 +71,7 @@ func TestMediaDoesNotCountAsPromptText(t *testing.T) {
 	image := map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64," + strings.Repeat("A", 1<<20)}}
 	audio := map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": strings.Repeat("B", 1<<20), "format": "wav"}}
 
-	tokens, _, _ := promptWork(chat(message("user", []any{text, image, audio})), "/v1/chat/completions")
+	tokens, _ := promptWork(chat(message("user", []any{text, image, audio})), "/v1/chat/completions")
 	// The text part is 4012 bytes with its member names, the two media
 	// parts 13 and 15 for their types, the message 15.
 	if tokens != 1013 {
@@ -88,7 +88,7 @@ func TestAPromptThatExtendsAnotherHasItsLastTurn(t *testing.T) {
 	}
 	whole := func(body map[string]any, path string) uint64 {
 		t.Helper()
-		_, turns, _ := promptWork(body, path)
+		_, turns := promptWork(body, path)
 		if len(turns) == 0 {
 			t.Fatal("no turns")
 		}
@@ -96,12 +96,9 @@ func TestAPromptThatExtendsAnotherHasItsLastTurn(t *testing.T) {
 	}
 	earlier := whole(withTools(chat(system, first)), "/v1/chat/completions")
 
-	_, turns, answered := promptWork(withTools(chat(system, first, message("assistant", "an answer"), message("user", "second question"))), "/v1/chat/completions")
+	_, turns := promptWork(withTools(chat(system, first, message("assistant", "an answer"), message("user", "second question"))), "/v1/chat/completions")
 	if len(turns) != 4 || turns[1] != earlier {
 		t.Fatalf("turns %v do not hold the earlier prompt %d as their second", turns, earlier)
-	}
-	if !answered {
-		t.Error("a prompt with the model's answer is not a later turn")
 	}
 	if slices.Contains(turns[2:], earlier) {
 		t.Error("a longer prompt hashes as the earlier one")
@@ -151,11 +148,11 @@ func TestOnlyTheLatestMessagesAreTurns(t *testing.T) {
 	for i := range promptTurnsCap + 6 {
 		messages = append(messages, message("user", strings.Repeat("m", i+1)))
 	}
-	_, turns, answered := promptWork(chat(messages...), "/v1/chat/completions")
-	if len(turns) != promptTurnsCap || answered {
-		t.Fatalf("%d turns, answered %t", len(turns), answered)
+	_, turns := promptWork(chat(messages...), "/v1/chat/completions")
+	if len(turns) != promptTurnsCap {
+		t.Fatalf("%d turns", len(turns))
 	}
-	_, shorter, _ := promptWork(chat(messages[:len(messages)-1]...), "/v1/chat/completions")
+	_, shorter := promptWork(chat(messages[:len(messages)-1]...), "/v1/chat/completions")
 	if turns[len(turns)-2] != shorter[len(shorter)-1] {
 		t.Error("the turn before the last is not the prompt without its last message")
 	}
@@ -169,18 +166,18 @@ func TestPromptWorkReadsEachEndpointsPrompt(t *testing.T) {
 			map[string]any{"type": "function_call", "call_id": "c", "name": "f", "arguments": "{}"},
 		},
 	}
-	tokens, turns, answered := promptWork(responses, "/v1/responses")
+	tokens, turns := promptWork(responses, "/v1/responses")
 	// 400 bytes for the instructions, 415 for the message, 41 for the call.
-	if tokens != 214 || len(turns) != 2 || !answered {
-		t.Fatalf("responses: tokens %d, turns %v, answered %t", tokens, turns, answered)
+	if tokens != 214 || len(turns) != 2 {
+		t.Fatalf("responses: tokens %d, turns %v", tokens, turns)
 	}
 	other := map[string]any{"instructions": strings.Repeat("j", 400), "input": responses["input"]}
-	if _, otherTurns, _ := promptWork(other, "/v1/responses"); otherTurns[1] == turns[1] {
+	if _, otherTurns := promptWork(other, "/v1/responses"); otherTurns[1] == turns[1] {
 		t.Error("responses: other instructions hash as the same prompt")
 	}
 
-	tokens, turns, answered = promptWork(map[string]any{"prompt": strings.Repeat("p", 800)}, "/v1/completions")
-	if tokens != 200 || len(turns) != 1 || answered {
-		t.Fatalf("completions: tokens %d, turns %v, answered %t", tokens, turns, answered)
+	tokens, turns = promptWork(map[string]any{"prompt": strings.Repeat("p", 800)}, "/v1/completions")
+	if tokens != 200 || len(turns) != 1 {
+		t.Fatalf("completions: tokens %d, turns %v", tokens, turns)
 	}
 }

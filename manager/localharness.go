@@ -76,3 +76,17 @@ func PollPromptWorkForTest(ctx context.Context, em *EnclaveManager, modelName st
 	}
 	return nil
 }
+
+// ForwardedPromptWorkForTest returns, for each enclave of modelName, the
+// prompt tokens of the requests that the router counts beside the figure of
+// the enclave's engine.
+func ForwardedPromptWorkForTest(em *EnclaveManager, modelName string) map[string]float64 {
+	model, _ := em.GetModel(modelName)
+	model.mu.RLock()
+	defer model.mu.RUnlock()
+	forwarded := make(map[string]float64, len(model.Enclaves))
+	for host, enclave := range model.Enclaves {
+		forwarded[host] = enclave.metrics.prompts.forwarded()
+	}
+	return forwarded
+}
