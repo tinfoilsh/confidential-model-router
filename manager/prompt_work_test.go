@@ -45,7 +45,6 @@ func pendingOn(t *testing.T, e *Enclave) float64 {
 	return pending
 }
 
-// unkeyed is a request of tokens prompt tokens without a routing key.
 func unkeyed(tokens int) *cacheroute.Request {
 	return &cacheroute.Request{Outcome: cacheroute.OutcomeNoSalt, PromptTokens: tokens}
 }

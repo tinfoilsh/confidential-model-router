@@ -5,8 +5,10 @@ package manager
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"time"
 )
@@ -64,10 +66,12 @@ func PollPromptWorkForTest(ctx context.Context, em *EnclaveManager, modelName st
 		return fmt.Errorf("model %s not configured", modelName)
 	}
 	model.mu.RLock()
-	defer model.mu.RUnlock()
-	for _, enclave := range model.Enclaves {
-		enclave.metrics.client = &http.Client{Transport: enclave.client}
-		enclave.metrics.watchPromptWork(model.placesByWorkLocked())
+	places := model.placesByWorkLocked()
+	enclaves := slices.Collect(maps.Values(model.Enclaves))
+	model.mu.RUnlock()
+	for _, enclave := range enclaves {
+		enclave.metrics.client.Transport = enclave.client
+		enclave.metrics.watchPromptWork(places)
 		enclave.metrics.scrape(ctx)
 	}
 	return nil
