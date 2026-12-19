@@ -76,7 +76,8 @@ and in `enforced` mode alike:
   (`split_threshold_rpm`). It grows at once and shrinks only when the rate has
   asked for fewer replicas for 10 minutes, to the largest size asked for in
   that time, so that a rate near a threshold does not move conversations to
-  the extra replica and back.
+  the extra replica and back. Ten minutes without any request leave it as it
+  is.
 - The conversation key hashes `prompt_cache_key` and the first user message
   (its first 16 KiB and its length), each when present. A changed first
   message invalidates what is cached after the shared prefix anyway, so
@@ -94,7 +95,10 @@ negative value still disables the cap.
   set, as with one key. Without a `prompt_cache_key`, a `/v1/completions`
   prompt names none, and neither does a `/v1/responses` request with
   `previous_response_id`, which therefore does not follow the replica of the
-  request that opened its conversation. The first 1,024 bytes of a
+  request that opened its conversation. With a `prompt_cache_key`, such a
+  response request is keyed by the cache key alone, while the request that
+  opened its conversation was keyed by the cache key and its first message,
+  so the two can land on different replicas. The first 1,024 bytes of a
   completions prompt take the system prompt's place in the set key.
 - When tools and system prompt do not fill a window of 1,024 bytes together,
   there is no set: the conversation key is the request's one key and ranks

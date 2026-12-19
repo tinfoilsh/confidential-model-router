@@ -469,14 +469,53 @@ func TestSetHoldsItsSizeWhileItsRateDips(t *testing.T) {
 	if got := placement(); !strings.HasPrefix(got, "1") {
 		t.Fatalf("a rate low for %s must shrink the set to one: %s", setShrinkHold, got)
 	}
+}
 
-	// A set of three runs out of its hold, then holds its next size of two.
+// TestSetKeepsItsSizeThroughSilence stops the requests of a set of three for
+// longer than its hold, then sends them at a low rate.
+func TestSetKeepsItsSizeThroughSilence(t *testing.T) {
+	s, clock, _ := newTestShadow(t)
+	model := "conversation-" + t.Name()
+	cfg := byConversation()
+	turn := func(conversation string) *Request {
+		return ExtractRequest(harnessBody("sys", conversation), "/v1/chat/completions", testSalt, cfg)
+	}
+	pool := Pool{Size: 4, Candidates: hosts("a", "b", "c", "d")}
+	land := func(requests int) {
+		for range requests {
+			s.ObserveLanding(model, turn("0"), s.Decide(model, turn("0"), pool, cfg), "a", cfg)
+		}
+	}
+	// placement is the set's size and the replica of each of eight conversations.
+	placement := func() string {
+		out := ""
+		for _, conversation := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
+			d := s.Decide(model, turn(conversation), pool, cfg)
+			out += strconv.Itoa(d.r) + d.Order[0] + " "
+		}
+		return out
+	}
+
 	land(2*DefaultSplitThresholdRPM + 1)
+	grown := placement()
+	if !strings.HasPrefix(grown, "3") {
+		t.Fatalf("a rate over twice the split threshold must grow the set to three: %s", grown)
+	}
 	clock.advance(setShrinkHold + time.Minute)
-	land(burst)
-	clock.advance(90 * time.Second)
-	if got := placement(); !strings.HasPrefix(got, "2") {
-		t.Fatalf("a set that shrank must hold its next size as it held its first: %s", got)
+	if got := placement(); got != grown {
+		t.Fatalf("a hold without any request must keep the set and every conversation's replica: %s, want %s", got, grown)
+	}
+	for low := time.Minute; low < setShrinkHold; low += time.Minute {
+		land(1)
+		clock.advance(time.Minute)
+	}
+	if got := placement(); got != grown {
+		t.Fatalf("the first request after the silence must start another hold of the same size: %s, want %s", got, grown)
+	}
+	land(1)
+	clock.advance(time.Minute)
+	if got := placement(); !strings.HasPrefix(got, "1") {
+		t.Fatalf("requests at a low rate for the whole of that hold must shrink the set to one: %s", got)
 	}
 }
 
