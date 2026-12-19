@@ -37,10 +37,6 @@ type Enclave struct {
 	// to sampleStalenessLimit stale when scrapes fail.
 	inflight atomic.Int64
 
-	// unstartedPromptTokens sums the prompts of this router's requests to
-	// the enclave that have produced no token yet (see ChargePrompt).
-	unstartedPromptTokens atomic.Int64
-
 	// stopKeepAlive ends the keep-alive requests; nil when none were started.
 	stopKeepAlive func()
 }
@@ -509,18 +505,18 @@ func (e *Enclave) cacheRouteCandidate() cacheroute.Candidate {
 	if e.metrics != nil {
 		c.PendingTokens, c.PendingKnown = e.metrics.pendingPromptTokens()
 	}
-	c.PendingTokens += int(e.unstartedPromptTokens.Load())
 	return c
 }
 
 // ChargePrompt counts a request's prompt tokens as pending work of the
-// enclave until the returned function is first called: at the request's
-// first generated token, or when it leaves the enclave. The engine's figure
-// does not hold a request it has not queued yet, and it holds a queued one a
-// second time.
+// enclave until the returned function is first called, at the request's
+// first generated token or when it leaves the enclave, and no longer than
+// the enclave's metrics take to show the request (see chargePrompt).
 func (e *Enclave) ChargePrompt(tokens int) (started func()) {
-	e.unstartedPromptTokens.Add(int64(tokens))
-	return sync.OnceFunc(func() { e.unstartedPromptTokens.Add(-int64(tokens)) })
+	if tokens <= 0 || e.metrics == nil {
+		return func() {}
+	}
+	return e.metrics.chargePrompt(tokens)
 }
 
 // CacheRouteSettings returns the model's resolved cache-route settings.

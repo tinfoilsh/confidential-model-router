@@ -59,6 +59,54 @@ func TestCacheRoutePoolCarriesPendingPromptTokens(t *testing.T) {
 	}
 }
 
+// TestPromptChargeEndsAtItsSecondPoll charges prompts to a replica whose
+// engine reports no pending prompt work at any poll, and releases them late.
+func TestPromptChargeEndsAtItsSecondPoll(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "# TYPE %[1]s gauge\n%[1]s 0\n# TYPE %[2]s gauge\n%[2]s{state=\"running\"} 0\n%[2]s{state=\"queued\"} 0\n", waitingMetricName, pendingMetricName)
+	}))
+	defer ts.Close()
+	m := newTestModel("replica", "other")
+	enclave := m.Enclaves["replica"]
+	enclave.metrics = newTestMetrics(strings.TrimPrefix(ts.URL, "https://"), m.Overload)
+	enclave.metrics.client = ts.Client()
+	poll := func() { enclave.metrics.scrape(t.Context()) }
+	check := func(want int, when string) {
+		t.Helper()
+		if c := enclave.cacheRouteCandidate(); c.PendingTokens != want || !c.PendingKnown {
+			t.Fatalf("%s: %d pending prompt tokens (known=%v), want %d", when, c.PendingTokens, c.PendingKnown, want)
+		}
+	}
+
+	poll()
+	// Three requests that are not streamed and generate for a minute.
+	var ended []func()
+	for range 3 {
+		ended = append(ended, enclave.ChargePrompt(150_000))
+	}
+	check(450_000, "before any poll")
+	poll()
+	check(450_000, "after one poll, which may have sampled the engine before it queued them")
+	lateFirstToken := enclave.ChargePrompt(1000)
+	poll()
+	check(1000, "after two polls, with the three requests still generating")
+	for _, end := range ended {
+		end()
+	}
+	check(1000, "when the three requests end")
+	poll()
+	check(0, "after the two polls of a streamed prompt whose first token is late")
+	lateFirstToken()
+	check(0, "at that late first token")
+
+	early := enclave.ChargePrompt(700)
+	poll()
+	early()
+	check(0, "at a first token between the two polls")
+	poll()
+	check(0, "after the second poll of a prompt already released")
+}
+
 // TestBurstInsideOnePollStaysWithinTheInFlightCap selects the first turns of
 // one conversation that arrive together: all decided on one snapshot, which
 // shows no pending prompt work, and none is released.

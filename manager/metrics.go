@@ -72,6 +72,12 @@ type enclaveMetrics struct {
 	latestCounts    requestCounts
 	latestCollected time.Time
 	queueOverloads  map[queueMarks]bool
+	// charged sums the prompts of this router's requests that the backend's
+	// figure may not show yet, those charged since the latest of the polls
+	// that polls counts and those charged in the interval before it (see
+	// chargePrompt).
+	charged [2]int64
+	polls   uint64
 }
 
 type queueMarks struct{ trip, clear int }
@@ -309,6 +315,8 @@ func (m *enclaveMetrics) updateLatest(counts requestCounts, ts time.Time) {
 	wasOverloaded := m.queueOverloadedLocked(m.nativePolicy)
 	m.latestCounts = counts
 	m.latestCollected = ts
+	m.polls++
+	m.charged[1], m.charged[0] = m.charged[0], 0
 	if counts.hasWaiting {
 		for marks, state := range m.queueOverloads {
 			m.queueOverloads[marks] = marks.overloaded(counts.waiting, state)
@@ -324,10 +332,32 @@ func (m *enclaveMetrics) latestSample() (requestCounts, time.Time) {
 }
 
 // pendingPromptTokens returns the prompt tokens the backend had still to
-// compute at its latest sample, and whether a fresh sample reported them.
+// compute at its latest sample plus those charged since, and whether a fresh
+// sample reported the figure.
 func (m *enclaveMetrics) pendingPromptTokens() (int, bool) {
-	counts, collected := m.latestSample()
-	return int(counts.pending), counts.hasPending && time.Since(collected) <= sampleStalenessLimit
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return int(m.latestCounts.pending) + int(m.charged[0]+m.charged[1]),
+		m.latestCounts.hasPending && time.Since(m.latestCollected) <= sampleStalenessLimit
+}
+
+// chargePrompt counts a request's prompt tokens as pending work of the
+// backend until release is called or the second poll after the charge
+// completes, whichever comes first. The engine's figure does not hold a
+// request it has not queued yet: the first poll may have sampled the engine
+// before that, the second cannot have.
+func (m *enclaveMetrics) chargePrompt(tokens int) (release func()) {
+	m.stateMu.Lock()
+	charged := m.polls
+	m.charged[0] += int64(tokens)
+	m.stateMu.Unlock()
+	return sync.OnceFunc(func() {
+		m.stateMu.Lock()
+		defer m.stateMu.Unlock()
+		if age := m.polls - charged; age < uint64(len(m.charged)) {
+			m.charged[age] -= int64(tokens)
+		}
+	})
 }
 
 func (m *enclaveMetrics) queueOverloadedLocked(policy *config.OverloadConfig) bool {
