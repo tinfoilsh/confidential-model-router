@@ -55,6 +55,25 @@ func (c *CacheRouteConfig) CapsByPromptWork() bool {
 	return c != nil && c.KeyByConversation && c.MaxPendingPromptTokens > 0
 }
 
+// conversationInflightDelta is the load cap of a model that keys by
+// conversation and names none: without a cap, one busy conversation would
+// keep all its requests on one replica.
+const conversationInflightDelta = 2
+
+// InflightDelta returns the model's load cap on warm picks, negative when it
+// has none.
+func (c *CacheRouteConfig) InflightDelta() int {
+	switch {
+	case c == nil:
+		return -1
+	case c.MaxInflightDelta != nil:
+		return max(*c.MaxInflightDelta, -1)
+	case c.KeyByConversation:
+		return conversationInflightDelta
+	}
+	return -1
+}
+
 // ReservationConfig dedicates a subset of a model's enclaves to the listed
 // orgs or users: only their traffic may use those enclaves. Shared capacity can serve
 // spillover according to the caller's routing policy.

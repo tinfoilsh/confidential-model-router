@@ -144,10 +144,9 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	if c.SplitThresholdRPM > 0 {
 		s.SplitThresholdRPM = c.SplitThresholdRPM
 	}
-	if c.MaxInflightDelta != nil && *c.MaxInflightDelta >= 0 {
-		s.MaxInflightDelta = *c.MaxInflightDelta
-	}
-	s.StayAfterMove = c.StayAfterMove
+	s.MaxInflightDelta = c.InflightDelta()
+	// A conversation's replica follows from its key, so no move is kept.
+	s.StayAfterMove = c.StayAfterMove && !c.KeyByConversation
 	s.KeyByConversation = c.KeyByConversation
 	if c.CapsByPromptWork() {
 		s.MaxPendingTokens = c.MaxPendingPromptTokens
@@ -193,8 +192,9 @@ type Request struct {
 	// byte-weighted reuse metrics.
 	PromptBytes int
 
-	// conversation orders the replicas of the request's set when the model
-	// keys by conversation, and Key is then the set key. Nil otherwise.
+	// conversation is the key whose rendezvous order the request walks
+	// inside the set of Key, when the model keys by conversation and the
+	// request names one. Nil otherwise.
 	conversation *Key
 	// pendingBound is the most prompt tokens a replica may have still to
 	// compute and be within the load cap for this request. Zero when the
@@ -287,20 +287,25 @@ func deriveKey(secret, salt, promptCacheKey string, tools, system, user any) Key
 // large tool definitions leave the system prompt its own window. The first
 // user message names the conversation only without a prompt_cache_key: it is
 // flattened up to conversationWindowCap and hashed with the length of the
-// whole message. A request with neither has no conversation of its own and
-// gets the set key in that place.
-func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (set Key, conversation *Key) {
-	set = Key(cachesalt.Sum(setKeyDomainTag, secret, salt,
-		string(flattenValue(tools, prefixWindowCap)), string(flattenValue(system, prefixWindowCap))))
+// whole message. A request with neither has the set key alone. When tools and
+// system flatten to less than prefixWindowCap together, too little is shared
+// for a set: the conversation key is the request's one key, ranked over the
+// whole pool.
+func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (key Key, conversation *Key) {
+	toolsB, systemB := flattenValue(tools, prefixWindowCap), flattenValue(system, prefixWindowCap)
+	set := Key(cachesalt.Sum(setKeyDomainTag, secret, salt, string(toolsB), string(systemB)))
 	if promptCacheKey == "" && user == nil {
-		return set, &set
+		return set, nil
 	}
 	var window, length string
 	if promptCacheKey == "" {
 		window, length = string(flattenValue(user, conversationWindowCap)), strconv.Itoa(valueLen(user))
 	}
-	key := Key(cachesalt.Sum(conversationKeyDomainTag, string(set[:]), promptCacheKey, window, length))
-	return set, &key
+	named := Key(cachesalt.Sum(conversationKeyDomainTag, string(set[:]), promptCacheKey, window, length))
+	if len(toolsB)+len(systemB) < prefixWindowCap {
+		return named, &named
+	}
+	return set, &named
 }
 
 // promptFields pulls the routing-relevant fields out of the parsed body in

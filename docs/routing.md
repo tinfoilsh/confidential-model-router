@@ -81,19 +81,26 @@ A request takes the first replica of its set, in the conversation key's
 rendezvous order, that `max_inflight_delta` allows, so the turns of a
 conversation share a replica while the cap allows it. When the cap allows
 none of the set, it takes the next replica of the set key's order that the
-cap allows. A `/v1/completions` prompt and a `/v1/responses` request with
-`previous_response_id` have no first message: the set key orders their set,
-and the first 1,024 bytes of a completions prompt take the system prompt's
-place in it. Such a response request does not follow the replica of the
-request that opened its conversation. `stay_after_move` acts on the set: the
-replica the cap moved a request to leads the set's order, so it is in the set
-for every conversation.
+cap allows. A model that names no `max_inflight_delta` has a cap of 2 here,
+so that one busy conversation cannot hold every request on its replica; a
+negative value still disables the cap.
+
+- A request that names no conversation takes the least loaded replica of its
+  set, as with one key. A `/v1/completions` prompt names none, and its first
+  1,024 bytes take the system prompt's place in the set key. A `/v1/responses`
+  request with `previous_response_id` names none either, so it does not
+  follow the replica of the request that opened its conversation.
+- When tools and system prompt flatten to less than 1,024 bytes together,
+  there is no set: the conversation key is the request's one key and ranks
+  over the whole pool.
+- `stay_after_move` is ignored: a conversation's replica follows from its key.
 
 Changing the member re-homes every key of the model. The series that describe
 keys (`router_cache_route_tracked_keys`, `router_cache_route_key_rpm`, and the
-reuse and repeat-interval series) then describe set keys; the others still
-count requests, and `router_cache_route_picks_total` shows where a `shadow`
-model's requests would go.
+reuse and repeat-interval series) then describe set keys, or conversation
+keys where there is no set; the others still count requests, and
+`router_cache_route_picks_total` shows where a `shadow` model's requests
+would go.
 
 ## Load cap by prompt work
 
