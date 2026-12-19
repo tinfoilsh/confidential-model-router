@@ -374,8 +374,9 @@ vllm:num_requests_waiting{model_name="m"} 1
 `
 
 func TestAPollReadsTheEnginesPromptWork(t *testing.T) {
-	var page atomic.Value
+	var page, served atomic.Value
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served.Store(time.Now())
 		fmt.Fprint(w, page.Load())
 	}))
 	defer server.Close()
@@ -397,6 +398,11 @@ vllm:remaining_uncached_prefill_tokens{model_name="m",state="queued"} 300
 	}
 	if testutil.ToFloat64(tokens) != 1500 || testutil.ToFloat64(reported) != 1 {
 		t.Errorf("exported %v tokens, reported %v", testutil.ToFloat64(tokens), testutil.ToFloat64(reported))
+	}
+
+	// A sample is as old as the router's question, not as the answer.
+	if m.prompts.sampledAt.After(served.Load().(time.Time)) {
+		t.Error("a sample is dated after the replica began to answer")
 	}
 
 	// What the router forwarded before it asked for a page is in the page.

@@ -42,9 +42,10 @@ const (
 	promptWorkMargin = 8192
 	// leastPromptWork is what a request is taken to compute at the least.
 	leastPromptWork = 16
-	// promptWorkMaxAge is how old a replica's report may be for requests to
-	// be weighed by it: the poll interval with room for one slow poll. A
-	// large prompt is computed in seconds, so an older figure says little.
+	// promptWorkMaxAge is how long ago the router may have asked for a
+	// replica's report for requests to be weighed by it: the poll interval
+	// with room for one slow poll. A large prompt is computed in seconds,
+	// so an older figure says little.
 	promptWorkMaxAge = 3 * time.Second
 	// promptTurnsKept bounds the requests that the router remembers the
 	// prompt and the replica of.
@@ -74,8 +75,8 @@ type promptLoad struct {
 	forwarded float64
 	// reported is the engine's figure at the last sample of its metrics
 	// page and holds the requests that it ran and queued then. sampledAt is
-	// when the page came and sampledForwarded what forwarded was when the
-	// router asked for it. reports is false when the page lacked the figure.
+	// when the router asked for the page and sampledForwarded what
+	// forwarded was then. reports is false when the page lacked the figure.
 	reported, holds  float64
 	sampledForwarded float64
 	sampledAt        time.Time
@@ -96,15 +97,16 @@ func (l *promptLoad) sent() float64 {
 	return l.forwarded
 }
 
-// record takes a sample of the replica's metrics page, asked for when sent
-// tokens had been forwarded. What the router forwards while the replica
-// answers may be missing in the page: it counts as forwarded since.
-func (l *promptLoad) record(counts requestCounts, sent float64, at time.Time) {
+// record takes a sample of the replica's metrics page, asked for at asked,
+// when sent tokens had been forwarded. What the router forwards while the
+// replica answers may be missing in the page: it counts as forwarded since,
+// and the sample is as old as the question.
+func (l *promptLoad) record(counts requestCounts, sent float64, asked time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.reported, l.reports = counts.pending, counts.hasPending
 	l.holds = counts.running + counts.waiting
-	l.sampledForwarded, l.sampledAt = sent, at
+	l.sampledForwarded, l.sampledAt = sent, asked
 }
 
 // pending returns the prompt tokens that the replica has still to compute

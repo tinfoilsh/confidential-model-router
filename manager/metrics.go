@@ -176,7 +176,7 @@ func (m *enclaveMetrics) run(ctx context.Context, interval time.Duration) {
 
 func (m *enclaveMetrics) scrape(ctx context.Context) {
 	defer m.publishPromptWork()
-	sent := m.prompts.sent()
+	sent, asked := m.prompts.sent(), time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://%s/metrics", m.host), nil)
 	if err != nil {
 		log.WithFields(log.Fields{
@@ -215,7 +215,7 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 		}).Debugf("metrics parse failed: %v", err)
 		return
 	}
-	m.prompts.record(counts, sent, time.Now())
+	m.prompts.record(counts, sent, asked)
 	log.WithFields(log.Fields{
 		"model":            m.model,
 		"enclave":          m.host,
