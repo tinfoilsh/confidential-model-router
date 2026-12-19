@@ -483,10 +483,7 @@ func (m *Model) CacheRoutePoolIn(allowed map[string]bool) cacheroute.Pool {
 		if enclave.cb != nil && !enclave.cb.Closed() {
 			continue
 		}
-		pool.Candidates = append(pool.Candidates, cacheroute.Candidate{
-			Host:     enclave.host,
-			InFlight: int(enclave.inflight.Load()),
-		})
+		pool.Candidates = append(pool.Candidates, enclave.cacheRouteCandidate())
 	}
 	if len(pool.Candidates) == 0 {
 		for _, enclave := range m.Enclaves {
@@ -496,13 +493,19 @@ func (m *Model) CacheRoutePoolIn(allowed map[string]bool) cacheroute.Pool {
 			if allowed != nil && !allowed[enclave.host] {
 				continue
 			}
-			pool.Candidates = append(pool.Candidates, cacheroute.Candidate{
-				Host:     enclave.host,
-				InFlight: int(enclave.inflight.Load()),
-			})
+			pool.Candidates = append(pool.Candidates, enclave.cacheRouteCandidate())
 		}
 	}
 	return pool
+}
+
+// cacheRouteCandidate snapshots the enclave's load for cache-aware routing.
+func (e *Enclave) cacheRouteCandidate() cacheroute.Candidate {
+	c := cacheroute.Candidate{Host: e.host, InFlight: int(e.inflight.Load())}
+	if e.metrics != nil {
+		c.PendingTokens, c.PendingKnown = e.metrics.pendingPromptTokens()
+	}
+	return c
 }
 
 // CacheRouteSettings returns the model's resolved cache-route settings.

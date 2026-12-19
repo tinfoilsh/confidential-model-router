@@ -26,11 +26,18 @@ const defaultMetricsPollInterval = time.Second
 const (
 	waitingMetricName = "vllm:num_requests_waiting"
 	runningMetricName = "vllm:num_requests_running"
+	// pendingMetricName is the prompt tokens an engine has still to compute,
+	// in one series for its running requests and one for its queued ones.
+	pendingMetricName = "vllm:remaining_uncached_prefill_tokens"
 )
 
 type requestCounts struct {
 	waiting, running       float64
 	hasWaiting, hasRunning bool
+	// pending sums the series of pendingMetricName; hasPending is false when
+	// the engine exports none or one of them is not a valid count.
+	pending    float64
+	hasPending bool
 }
 
 func (s requestCounts) supports(cfg *config.OverloadConfig) bool {
@@ -276,6 +283,17 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 			*metric.present = true
 		}
 	}
+	// No overload tier reads the pending tokens, so a bad series leaves the
+	// figure unknown instead of failing the sample.
+	for _, sample := range families[pendingMetricName].GetMetric() {
+		value := sample.GetGauge().GetValue()
+		if sample.Gauge == nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+			counts.pending, counts.hasPending = 0, false
+			break
+		}
+		counts.pending += value
+		counts.hasPending = true
+	}
 	return counts, nil
 }
 
@@ -303,6 +321,13 @@ func (m *enclaveMetrics) latestSample() (requestCounts, time.Time) {
 	m.stateMu.RLock()
 	defer m.stateMu.RUnlock()
 	return m.latestCounts, m.latestCollected
+}
+
+// pendingPromptTokens returns the prompt tokens the backend had still to
+// compute at its latest sample, and whether a fresh sample reported them.
+func (m *enclaveMetrics) pendingPromptTokens() (int, bool) {
+	counts, collected := m.latestSample()
+	return int(counts.pending), counts.hasPending && time.Since(collected) <= sampleStalenessLimit
 }
 
 func (m *enclaveMetrics) queueOverloadedLocked(policy *config.OverloadConfig) bool {

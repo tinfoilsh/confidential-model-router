@@ -37,6 +37,16 @@ vllm:num_requests_waiting{model_name="gpt-oss-120b"} 0
 `,
 			want: requestCounts{running: runningRequestLimit, hasWaiting: true, hasRunning: true},
 		},
+		{
+			name: "pending prompt tokens of running and queued requests",
+			body: "# TYPE " + pendingMetricName + " gauge\n" + pendingMetricName + `{state="running"} 1200` + "\n" + pendingMetricName + `{state="queued"} 300` + "\n" + waitingMetricName + " 1\n",
+			want: requestCounts{waiting: 1, hasWaiting: true, pending: 1500, hasPending: true},
+		},
+		{
+			name: "invalid pending prompt tokens leave the sample usable",
+			body: "# TYPE " + pendingMetricName + " gauge\n" + pendingMetricName + `{state="running"} 1200` + "\n" + pendingMetricName + `{state="queued"} NaN` + "\n" + waitingMetricName + " 1\n",
+			want: requestCounts{waiting: 1, hasWaiting: true},
+		},
 		{name: "running without waiting", body: runningMetricName + " 4\n", want: requestCounts{running: runningRequestLimit, hasRunning: true}},
 		{name: "waiting without running", body: waitingMetricName + " 1\n", want: requestCounts{waiting: 1, hasWaiting: true}},
 		{name: "similarly named metric ignored", body: runningMetricName + "_total 4\n"},

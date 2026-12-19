@@ -10,10 +10,14 @@ import (
 
 // Candidate is a replica the selector could pick: its stable enclave
 // hostname (the HRW identity, which must survive redeploys or keys re-home
-// on every release) and its live in-flight request count.
+// on every release) and its live in-flight request count. PendingTokens is
+// the prompt tokens it had still to compute at its last load sample, and
+// PendingKnown whether a fresh sample reported them.
 type Candidate struct {
-	Host     string
-	InFlight int
+	Host          string
+	InFlight      int
+	PendingTokens int
+	PendingKnown  bool
 }
 
 // Pool is a model's replica set at selection time. Size is the configured
