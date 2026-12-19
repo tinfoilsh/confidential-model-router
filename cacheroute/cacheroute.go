@@ -87,6 +87,28 @@ func resolveMode(raw string) Mode {
 	}
 }
 
+// WorkPlacement is a model's rollout state for placement by prompt work.
+type WorkPlacement string
+
+const (
+	// WorkPlacementOff keeps prompt work out of replica selection.
+	WorkPlacementOff WorkPlacement = "off"
+	// WorkPlacementObserve computes and meters where prompt work would
+	// place each request without acting.
+	WorkPlacementObserve WorkPlacement = "observe"
+)
+
+// resolveWorkPlacement maps a raw config string to a placement state.
+// Unknown values resolve to off.
+func resolveWorkPlacement(raw string) WorkPlacement {
+	switch WorkPlacement(raw) {
+	case WorkPlacementObserve:
+		return WorkPlacementObserve
+	default:
+		return WorkPlacementOff
+	}
+}
+
 // Settings are a model's resolved cache-route knobs.
 type Settings struct {
 	Mode              Mode
@@ -95,6 +117,7 @@ type Settings struct {
 	SplitThresholdRPM float64       // per-key rpm per replica of warm set
 	MaxInflightDelta  int           // load cap on warm picks; negative = disabled
 	StayAfterMove     bool          // a key keeps the replica the load cap moved it to
+	PlacesByWork      bool          // an enforced pool that computes where prompt work places its requests
 	Secret            string        // routing secret from SetSecret; "" when none installed
 }
 
@@ -126,6 +149,7 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 		s.MaxInflightDelta = *c.MaxInflightDelta
 	}
 	s.StayAfterMove = c.StayAfterMove
+	s.PlacesByWork = resolveWorkPlacement(c.PlaceByPromptWork) != WorkPlacementOff && s.Mode == ModeEnforced
 	return s
 }
 

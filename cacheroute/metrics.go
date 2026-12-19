@@ -171,6 +171,7 @@ var (
 	lastPoolHash = map[string]string{}
 	lastMode     = map[string]Mode{}
 	lastRawMode  = map[string]string{}
+	lastRawWork  = map[string]string{}
 )
 
 // SetPoolInfo publishes the pool_info series for a model from its configured
@@ -201,11 +202,11 @@ func SetPoolInfo(model string, hostnames []string) {
 // SetMode publishes the effective mode for a model, logging when a
 // configured value is unrecognized: mode is a live traffic lever, and a
 // typo silently resolving to off would otherwise leave only the gauge as
-// evidence.
+// evidence. An unrecognized place_by_prompt_work is logged the same way.
 func SetMode(model string, cfg *config.CacheRouteConfig) {
-	raw := ""
+	raw, rawWork := "", ""
 	if cfg != nil {
-		raw = cfg.Mode
+		raw, rawWork = cfg.Mode, cfg.PlaceByPromptWork
 	}
 	mode := resolveMode(raw)
 
@@ -217,6 +218,13 @@ func SetMode(model string, cfg *config.CacheRouteConfig) {
 		}).Error("unrecognized cache_route mode; treating as off")
 	}
 	lastRawMode[model] = raw
+	if rawWork != "" && rawWork != string(WorkPlacementOff) && resolveWorkPlacement(rawWork) == WorkPlacementOff && lastRawWork[model] != rawWork {
+		log.WithFields(log.Fields{
+			"model":                model,
+			"place_by_prompt_work": rawWork,
+		}).Error("unrecognized cache_route place_by_prompt_work; treating as off")
+	}
+	lastRawWork[model] = rawWork
 	defer infoMu.Unlock()
 	if prev, ok := lastMode[model]; ok && prev != mode {
 		ModeInfo.DeleteLabelValues(model, string(prev))
@@ -238,4 +246,5 @@ func DropModel(model string) {
 		delete(lastMode, model)
 	}
 	delete(lastRawMode, model)
+	delete(lastRawWork, model)
 }

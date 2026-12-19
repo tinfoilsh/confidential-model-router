@@ -36,6 +36,14 @@ type CacheRouteConfig struct {
 	// arriving, instead of sending it back to its home. Each router
 	// instance remembers its own moves only.
 	StayAfterMove bool `yaml:"stay_after_move,omitempty"`
+	// PlaceByPromptWork is what an enforced pool does with the prompt
+	// tokens that its replicas have still to compute. "observe" weighs each
+	// request on the replicas it may go to and counts where prompt work
+	// would place it, and leaves it on the replica it has without the
+	// setting. Any other value is off. It needs engines that report the
+	// figure: while a replica that a request may go to reports none, the
+	// request is not weighed. See docs/routing.md.
+	PlaceByPromptWork string `yaml:"place_by_prompt_work,omitempty"`
 }
 
 // ReservationConfig dedicates a subset of a model's enclaves to the listed

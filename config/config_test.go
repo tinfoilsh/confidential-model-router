@@ -339,3 +339,34 @@ func TestReservationConfigRejectsInvalidPools(t *testing.T) {
 		})
 	}
 }
+
+func TestCacheRouteReadsThePromptWorkSetting(t *testing.T) {
+	const doc = `
+models:
+  set:
+    repo: org/repo
+    enclaves: [a.example, b.example]
+    cache_route:
+      mode: enforced
+      place_by_prompt_work: %s
+  plain:
+    repo: org/repo
+    enclaves: [c.example]
+    cache_route:
+      mode: enforced
+`
+	// A value is read as it is written, a YAML boolean too: what it means
+	// is resolved with the rest of the cache route.
+	for _, value := range []string{"observe", "true"} {
+		cfg, err := FromBytes([]byte(fmt.Sprintf(doc, value)))
+		if err != nil {
+			t.Fatalf("place_by_prompt_work: %s: %v", value, err)
+		}
+		if got := cfg.Models["set"].CacheRoute.PlaceByPromptWork; got != value {
+			t.Errorf("place_by_prompt_work: %s was read as %q", value, got)
+		}
+		if got := cfg.Models["plain"].CacheRoute.PlaceByPromptWork; got != "" {
+			t.Errorf("a cache route without place_by_prompt_work has %q", got)
+		}
+	}
+}
