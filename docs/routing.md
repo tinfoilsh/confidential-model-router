@@ -84,25 +84,39 @@ another. A replica's score is the sum of:
 
 - its pending prompt tokens: the engine's
   `vllm:remaining_uncached_prefill_tokens` series at the last poll, plus the
-  router's estimates for the requests it forwarded to the replica since;
-- what the request has to compute there: its whole prompt, estimated at four
-  bytes of text a token, or only what the prompt grew by on the replica that
-  served the request it continues. A later turn of a conversation that this
-  router has no record of is taken to be cached on its key's first replica;
+  router's estimate for each request it forwarded to the replica, until the
+  replica answers the request's first token, the request ends, or a poll
+  that the router asks for 2 seconds after it forwarded the request. The 2
+  seconds are for the replica to receive, parse and tokenize a prompt before
+  its engine reports it; a request may be counted twice for that long;
+- what the request has to compute there, of a prompt estimated at four bytes
+  of text a token and at most 1,048,576 tokens: what the prompt grew by on
+  the replica that served the request it continues; on the first replica of
+  its routing key, the part of the prompt that this replica is not taken to
+  have cached; the whole prompt on any other. The cached part of a routing
+  key is a moving mean of cached over prompt tokens in the usage of the
+  responses that its first replica gave to requests that continued no
+  other, and nothing before the first of them;
 - for a request with at least 100,000 tokens to compute on every replica,
   50,000 tokens for each request that the replica runs or queues.
 
 The router polls the replicas of such a pool whether or not it has an
-overload policy. A replica has no figure when its engine does not export the
-series or the router asked for its last sample more than 3 seconds ago.
-While that is true of a replica that a request could go to, the request is
-placed as without the setting.
+overload policy. A replica has no figure when its engine does not export a
+running and a queued series, or the router asked for its last sample more
+than 3 seconds ago. While that is true of a replica that a request could go
+to, the request is placed as without the setting: one replica whose metrics
+page answers slowly turns the setting off for its tier and pool.
 
 `router_prompt_work_placements_total{model,size,outcome}` counts the requests
 of such a pool: `kept` and `moved` for those that were scored, `stale` and
 `unreported` for those that were not.
 `router_backend_pending_prompt_tokens{model,enclave}` is each replica's
 figure and `router_backend_prompt_work_reported{model,enclave}` whether it
-has one. To tell what a request continues, the router keeps a hash of the
-latest prompt of up to 65,536 conversations of requests with a routing key;
-each router instance knows its own requests only.
+has one.
+
+The router keeps a hash of the latest prompt of up to 65,536 conversations,
+to tell what a request continues, and the cached part of up to 65,536
+routing keys. Each router instance knows its own requests only and starts
+with none. Requests of the tool loop and file conversions are neither placed
+nor counted this way, and a `/v1/completions` prompt given as token ids is
+estimated at the least.
