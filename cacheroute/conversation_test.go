@@ -599,6 +599,10 @@ func TestPromptTokensCountText(t *testing.T) {
 		{"text beyond the largest context", "/v1/chat/completions", map[string]any{"messages": user(text("text", 8*maxPromptTokens))}, maxPromptTokens},
 		{"response input with a tool output", "/v1/responses", map[string]any{"input": append(user(text("input_text", 8000)),
 			map[string]any{"type": "function_call_output", "call_id": "c", "output": strings.Repeat("o", 8000)})}, 4000},
+		{"response input with a tool call", "/v1/responses", map[string]any{"input": append(user(text("input_text", 8000)),
+			map[string]any{"type": "function_call", "call_id": "c", "arguments": strings.Repeat("a", 4000)})}, 3000},
+		{"chat messages with a tool call", "/v1/chat/completions", map[string]any{"messages": append(user(text("text", 8000)),
+			map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"function": map[string]any{"arguments": strings.Repeat("a", 4000)}}}})}, 3000},
 		{"response input with a tool output in parts", "/v1/responses", map[string]any{"input": append(user(text("input_text", 8000)),
 			map[string]any{"type": "function_call_output", "call_id": "c", "output": []any{text("input_text", 4000), map[string]any{"type": "input_image", "image_url": image}}})}, 3000},
 	} {

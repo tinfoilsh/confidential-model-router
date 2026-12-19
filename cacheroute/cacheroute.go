@@ -372,14 +372,15 @@ func promptHistory(body map[string]any, path string) []any {
 }
 
 // textDelta is what the text of the history adds to what promptLen counts:
-// the output of tool items, which have no content, less the content parts
-// that carry no text (images, audio, files), whose bytes are not the tokens
-// an engine computes.
+// the calls of tools and their output, which are not content, less the
+// content parts that carry no text (images, audio, files), whose bytes are
+// not the tokens an engine computes.
 func textDelta(history []any) int {
 	n := 0
 	for _, item := range history {
 		message, _ := item.(map[string]any)
-		n += textLen(message["output"]) + textLen(message["content"]) - valueLen(message["content"])
+		n += valueLen(message["tool_calls"]) + valueLen(message["arguments"]) + textLen(message["output"])
+		n += textLen(message["content"]) - valueLen(message["content"])
 	}
 	return n
 }

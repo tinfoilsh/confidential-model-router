@@ -133,7 +133,7 @@ At the nominal poll interval of one second a prompt is added for about two
 seconds at most, and a request the engine has already queued is counted
 twice for that time. A
 prompt counts at most 1,048,576 tokens, by its text at four bytes a token,
-tool outputs included, without images, audio or files. The requests of the
+tool calls and outputs included, without images, audio or files. The requests of the
 tool loop, and a request on the replica that retries it after another
 failed, are in the engine's figure alone.
 
