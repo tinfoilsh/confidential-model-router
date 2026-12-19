@@ -59,9 +59,9 @@ func TestCacheRoutePoolCarriesPendingPromptTokens(t *testing.T) {
 	}
 }
 
-// TestPromptChargeEndsAtItsSecondPoll charges prompts to a replica whose
-// engine reports no pending prompt work at any poll, and releases them late.
-func TestPromptChargeEndsAtItsSecondPoll(t *testing.T) {
+// TestPromptChargeEndsAtItsLastPoll charges prompts to a replica whose engine
+// reports no pending prompt work at any poll, and releases them late.
+func TestPromptChargeEndsAtItsLastPoll(t *testing.T) {
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "# TYPE %[1]s gauge\n%[1]s 0\n# TYPE %[2]s gauge\n%[2]s{state=\"running\"} 0\n%[2]s{state=\"queued\"} 0\n", waitingMetricName, pendingMetricName)
 	}))
@@ -70,7 +70,11 @@ func TestPromptChargeEndsAtItsSecondPoll(t *testing.T) {
 	enclave := m.Enclaves["replica"]
 	enclave.metrics = newTestMetrics(strings.TrimPrefix(ts.URL, "https://"), m.Overload)
 	enclave.metrics.client = ts.Client()
-	poll := func() { enclave.metrics.scrape(t.Context()) }
+	poll := func(times int) {
+		for range times {
+			enclave.metrics.scrape(t.Context())
+		}
+	}
 	check := func(want int, when string) {
 		t.Helper()
 		if c := enclave.cacheRouteCandidate(); c.PendingTokens != want || !c.PendingKnown {
@@ -78,33 +82,40 @@ func TestPromptChargeEndsAtItsSecondPoll(t *testing.T) {
 		}
 	}
 
-	poll()
+	// A charge made just before a poll lasts one interval less than its polls.
+	if shortest := (chargePolls - 1) * defaultMetricsPollInterval; shortest < 3*time.Second {
+		t.Fatalf("a charge can end after %s, too early for a large body to reach the engine's queue", shortest)
+	}
+	poll(1)
 	// Three requests that are not streamed and generate for a minute.
 	var ended []func()
 	for range 3 {
 		ended = append(ended, enclave.ChargePrompt(150_000))
 	}
 	check(450_000, "before any poll")
-	poll()
-	check(450_000, "after one poll, which may have sampled the engine before it queued them")
+	poll(chargePolls - 1)
+	check(450_000, "one poll before the last, while the engine may not have queued them")
 	lateFirstToken := enclave.ChargePrompt(1000)
-	poll()
-	check(1000, "after two polls, with the three requests still generating")
+	poll(1)
+	check(1000, "after their last poll, with the three requests still generating")
 	for _, end := range ended {
 		end()
 	}
 	check(1000, "when the three requests end")
-	poll()
-	check(0, "after the two polls of a streamed prompt whose first token is late")
+	poll(chargePolls - 1)
+	check(0, "after the last poll of a streamed prompt whose first token is late")
 	lateFirstToken()
 	check(0, "at that late first token")
 
-	early := enclave.ChargePrompt(700)
-	poll()
+	early, late := enclave.ChargePrompt(700), enclave.ChargePrompt(300)
+	poll(1)
 	early()
-	check(0, "at a first token between the two polls")
-	poll()
-	check(0, "after the second poll of a prompt already released")
+	check(300, "at a first token after one poll")
+	poll(chargePolls - 2)
+	late()
+	check(0, "at a first token one poll before the last")
+	poll(1)
+	check(0, "after a poll of prompts already released")
 }
 
 // TestBurstInsideOnePollStaysWithinTheInFlightCap selects the first turns of

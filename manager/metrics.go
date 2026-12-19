@@ -73,12 +73,17 @@ type enclaveMetrics struct {
 	latestCollected time.Time
 	queueOverloads  map[queueMarks]bool
 	// charged sums the prompts of this router's requests that the backend's
-	// figure may not show yet, those charged since the latest of the polls
-	// that polls counts and those charged in the interval before it (see
-	// chargePrompt).
-	charged [2]int64
+	// figure may not show yet, by how many of the polls that polls counts
+	// have completed since they were charged (see chargePrompt).
+	charged [chargePolls]int64
 	polls   uint64
 }
+
+// chargePolls is how many completed polls of a backend a prompt's charge
+// lasts at most. At the poll interval they must cover the upload of a large
+// body to the backend and the work the backend does before its engine queues
+// the request: no poll can show the request before that.
+const chargePolls = 4
 
 type queueMarks struct{ trip, clear int }
 
@@ -316,7 +321,8 @@ func (m *enclaveMetrics) updateLatest(counts requestCounts, ts time.Time) {
 	m.latestCounts = counts
 	m.latestCollected = ts
 	m.polls++
-	m.charged[1], m.charged[0] = m.charged[0], 0
+	copy(m.charged[1:], m.charged[:chargePolls-1])
+	m.charged[0] = 0
 	if counts.hasWaiting {
 		for marks, state := range m.queueOverloads {
 			m.queueOverloads[marks] = marks.overloaded(counts.waiting, state)
@@ -337,15 +343,17 @@ func (m *enclaveMetrics) latestSample() (requestCounts, time.Time) {
 func (m *enclaveMetrics) pendingPromptTokens() (int, bool) {
 	m.stateMu.RLock()
 	defer m.stateMu.RUnlock()
-	return int(m.latestCounts.pending) + int(m.charged[0]+m.charged[1]),
-		m.latestCounts.hasPending && time.Since(m.latestCollected) <= sampleStalenessLimit
+	pending := int64(m.latestCounts.pending)
+	for _, tokens := range m.charged {
+		pending += tokens
+	}
+	return int(pending), m.latestCounts.hasPending && time.Since(m.latestCollected) <= sampleStalenessLimit
 }
 
 // chargePrompt counts a request's prompt tokens as pending work of the
-// backend until release is called or the second poll after the charge
-// completes, whichever comes first. The engine's figure does not hold a
-// request it has not queued yet: the first poll may have sampled the engine
-// before that, the second cannot have.
+// backend until release is called or chargePolls polls have completed since
+// the charge, whichever comes first. The engine's figure does not hold a
+// request it has not queued yet, and it holds the request from then on.
 func (m *enclaveMetrics) chargePrompt(tokens int) (release func()) {
 	m.stateMu.Lock()
 	charged := m.polls
@@ -354,7 +362,7 @@ func (m *enclaveMetrics) chargePrompt(tokens int) (release func()) {
 	return sync.OnceFunc(func() {
 		m.stateMu.Lock()
 		defer m.stateMu.Unlock()
-		if age := m.polls - charged; age < uint64(len(m.charged)) {
+		if age := m.polls - charged; age < chargePolls {
 			m.charged[age] -= int64(tokens)
 		}
 	})
