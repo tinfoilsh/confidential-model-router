@@ -323,26 +323,20 @@ func TestPromptWorkCap(t *testing.T) {
 		t.Fatalf("a replica over the cap must sink below those within it: %v", d.Order)
 	}
 
-	// Nine requests in flight are over the in-flight cap of four.
+	// Home has nine requests in flight, over the in-flight cap of four.
 	busy := pendingBy(nil)
-	stale := pendingBy(map[string]int{home: margin + 1})
-	for i, c := range busy.Candidates {
-		if c.Host == home {
-			busy.Candidates[i].InFlight = 9
-			stale.Candidates[i].PendingKnown = false
-		}
-	}
+	i := slices.IndexFunc(busy.Candidates, func(c Candidate) bool { return c.Host == home })
+	busy.Candidates[i].InFlight = 9
 	check("a fresh figure replaces the in-flight cap", first, busy, home, false)
-	check("a replica without a fresh figure ignores its last one", first, stale, home, false)
-	for i := range busy.Candidates {
-		busy.Candidates[i].PendingKnown = false
-	}
+	busy.Candidates[i].PendingKnown = false
 	check("a replica without a fresh figure keeps the in-flight cap", first, busy, next, true)
 	uncapped := cfg
 	uncapped.MaxInflightDelta = -1
-	if d := s.Decide(model, first, stale, uncapped); d.Order[0] != home {
+	if d := s.Decide(model, first, busy, uncapped); d.Order[0] != home {
 		t.Fatalf("a replica without a fresh figure has no cap when the in-flight cap is disabled: %v", d.Order)
 	}
+	busy.Candidates[i].InFlight, busy.Candidates[i].PendingTokens = 0, margin+1
+	check("a replica without a fresh figure ignores its last one", first, busy, home, false)
 
 	shadow := cfg
 	shadow.Mode = ModeShadow
