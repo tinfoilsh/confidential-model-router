@@ -70,12 +70,22 @@ func TestKeyByConversationDerivesASetKeyAndAConversationKey(t *testing.T) {
 	}
 
 	namedSet, named := conversationKeys(t, withCacheKey(harnessBody("sys", "first conversation"), "k"), chat)
-	_, sameName := conversationKeys(t, withCacheKey(harnessBody("sys", "second conversation"), "k"), chat)
 	if namedSet != set {
 		t.Error("prompt_cache_key must not move the set key")
 	}
-	if named == first || named != sameName {
-		t.Error("prompt_cache_key must name the conversation in place of the first user message")
+	if named == first {
+		t.Error("prompt_cache_key must feed the conversation key")
+	}
+	if _, again := conversationKeys(t, withCacheKey(harnessBody("sys", "first conversation", "follow-up"), "k"), chat); again != named {
+		t.Error("one prompt_cache_key and one first user message must give one conversation key")
+	}
+	if _, other := conversationKeys(t, withCacheKey(harnessBody("sys", "second conversation"), "k"), chat); other == named {
+		t.Error("two first user messages under one prompt_cache_key must give two conversation keys")
+	}
+	noUser := withCacheKey(harnessBody("sys", ""), "k")
+	noUser["messages"] = noUser["messages"].([]any)[:1]
+	if _, alone := conversationKeys(t, noUser, chat); alone == (Key{}) || alone == named {
+		t.Error("a prompt_cache_key without a user message must still name a conversation, its own")
 	}
 }
 
@@ -149,6 +159,8 @@ func TestDeriveKeysPinned(t *testing.T) {
 	// A system prompt that fills its window is shared by a set; its window
 	// holds a length and the bytes that fit after it.
 	shared := strings.Repeat("s", 2*prefixWindowCap)
+	systemOnly := withCacheKey(body(shared), "group-1")
+	systemOnly["messages"] = systemOnly["messages"].([]any)[:1]
 	set := Key(cachesalt.Sum(setKeyDomainTag, secret, testSalt, "", lp(shared[:prefixWindowCap-4])))
 	short := Key(cachesalt.Sum(setKeyDomainTag, secret, testSalt, "", lp("sys prompt")))
 	named := func(set Key, promptCacheKey, window, length string) Key {
@@ -167,7 +179,12 @@ func TestDeriveKeysPinned(t *testing.T) {
 			"2f35b9f6b6aeb7b5f5ff39f9311b79504bef926bece221accfa79b560a023329",
 		},
 		{
-			"prompt_cache_key", withCacheKey(body(shared), "group-1"), set, named(set, "group-1", "", ""),
+			"prompt_cache_key and first user message", withCacheKey(body(shared), "group-1"), set, named(set, "group-1", lp("user prompt"), "11"),
+			"2ea5a9495fa7f33308f2eb96cd99bca0132f32cb6e87822a70309dfd780f3f67",
+			"a7132e916ee096006c7854b29cbb6cef09e11db7ad0be422561e001f838f6903",
+		},
+		{
+			"prompt_cache_key alone", systemOnly, set, named(set, "group-1", "", ""),
 			"2ea5a9495fa7f33308f2eb96cd99bca0132f32cb6e87822a70309dfd780f3f67",
 			"b464da366a09b6c936cdb913ee66948b5cc2c731d5b2e0c4e1486283a6934179",
 		},

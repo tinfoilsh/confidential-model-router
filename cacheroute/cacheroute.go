@@ -261,13 +261,15 @@ func deriveKey(secret, salt, promptCacheKey string, tools, system, user any) Key
 //	conversation = Sum(conversation tag, set, prompt_cache_key, first user message, its length)
 //
 // tools and system are flattened and capped to prefixWindowCap each, so
-// large tool definitions leave the system prompt its own window. The first
-// user message names the conversation only without a prompt_cache_key: it is
-// flattened up to conversationWindowCap and hashed with the length of the
-// whole message. A request with neither has the set key alone. When tools and
-// system flatten to less than prefixWindowCap together, too little is shared
-// for a set: the conversation key is the request's one key, ranked over the
-// whole pool.
+// large tool definitions leave the system prompt its own window. The
+// prompt_cache_key and the first user message name the conversation, each
+// when present: a changed first message invalidates what is cached after the
+// shared prefix anyway, and it separates conversations that share a key. The
+// message is flattened up to conversationWindowCap and hashed with the length
+// of the whole message. A request with neither has the set key alone. When
+// tools and system flatten to less than prefixWindowCap together, too little
+// is shared for a set: the conversation key is the request's one key, ranked
+// over the whole pool.
 func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (key Key, conversation *Key) {
 	toolsB, systemB := flattenValue(tools, prefixWindowCap), flattenValue(system, prefixWindowCap)
 	set := Key(cachesalt.Sum(setKeyDomainTag, secret, salt, string(toolsB), string(systemB)))
@@ -275,7 +277,7 @@ func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (k
 		return set, nil
 	}
 	var window, length string
-	if promptCacheKey == "" {
+	if user != nil {
 		window, length = string(flattenValue(user, conversationWindowCap)), strconv.Itoa(valueLen(user))
 	}
 	named := Key(cachesalt.Sum(conversationKeyDomainTag, string(set[:]), promptCacheKey, window, length))
