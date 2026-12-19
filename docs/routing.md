@@ -94,3 +94,23 @@ keys (`router_cache_route_tracked_keys`, `router_cache_route_key_rpm`, and the
 reuse and repeat-interval series) then describe set keys; the others still
 count requests, and `router_cache_route_picks_total` shows where a `shadow`
 model's requests would go.
+
+## Load cap by prompt work
+
+`cache_route.max_pending_prompt_tokens`, for a model that keys by
+conversation, measures the load cap in the prompt tokens a replica has still
+to compute: the engine's `vllm:remaining_uncached_prefill_tokens`, summed
+over its running and queued requests at each metrics poll. A replica is over
+the cap for a first turn, whose history holds only the caller's messages,
+when the figure exceeds the member's value. For a later turn the bound is
+that value plus the request's own prompt, at four bytes a token: a
+conversation leaves its replica only when the wait there exceeds computing
+its prompt again elsewhere. A request that no replica is within the cap for
+stays on the first replica of its order.
+
+A replica without a figure from the last 15 seconds is judged by
+`max_inflight_delta` as before: an engine that does not export the gauge, a
+failed poll, or a model without an overload policy, which is what starts the
+poll. A replica with a figure is not held to the in-flight cap, in the
+decision or at selection. The figure is as old as the last poll, so requests
+that arrive between two polls see the same value.
