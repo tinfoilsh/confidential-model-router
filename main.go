@@ -930,10 +930,10 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					}
 				}
 
-				// Own the cache-salt fields: pop the router-only
-				// user_cache_secret, strip any client-supplied cache_salt,
-				// and (when enabled) inject the derived per-principal salt
-				// on endpoints that support it.
+				// Own the cache-salt fields: strip any client-supplied
+				// cache_salt, keep user_cache_secret for the replica and
+				// (when enabled) inject the derived per-principal salt, both
+				// only on endpoints that support them.
 				mode := applyCacheSalt(body, r.URL.Path, apiKey, *cacheSaltEnabled)
 				recordCacheSaltInjection(modelName, mode)
 
