@@ -36,6 +36,11 @@ type CacheRouteConfig struct {
 	// arriving, instead of sending it back to its home. Each router
 	// instance remembers its own moves only.
 	StayAfterMove bool `yaml:"stay_after_move,omitempty"`
+	// KeyByConversation derives two keys instead of one: tools and system
+	// prompt choose a set of replicas, and prompt_cache_key or the first
+	// user message chooses the replica inside the set. Changing it re-homes
+	// every key of the model. See docs/routing.md.
+	KeyByConversation bool `yaml:"key_by_conversation,omitempty"`
 }
 
 // ReservationConfig dedicates a subset of a model's enclaves to the listed

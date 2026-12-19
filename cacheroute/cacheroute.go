@@ -24,6 +24,13 @@ import (
 // so no tag in the router may be a prefix of another.
 const KeyDomainTag = "tinfoil/route-key/v1"
 
+// setKeyDomainTag and conversationKeyDomainTag namespace the two keys of a
+// model that keys by conversation (see deriveKeys).
+const (
+	setKeyDomainTag          = "tinfoil/route-set-key/v1"
+	conversationKeyDomainTag = "tinfoil/route-conversation-key/v1"
+)
+
 // keySecret is the process-wide routing secret (see SetSecret), stored
 // atomically so startup wiring can't race request handling.
 var keySecret atomic.Value // string
@@ -48,6 +55,11 @@ func currentSecret() string {
 // (~256 tokens). A routing hint only: the engine's byte-exact prefix cache
 // remains the correctness boundary.
 const prefixWindowCap = 1024
+
+// conversationWindowCap bounds how much of the first user message feeds the
+// conversation key. The message's whole length is hashed beside the window,
+// so the cost of the key does not grow with the message.
+const conversationWindowCap = 16 * prefixWindowCap
 
 const (
 	// DefaultRetention is the assumed KV-retention window: a replica that
@@ -95,6 +107,7 @@ type Settings struct {
 	SplitThresholdRPM float64       // per-key rpm per replica of warm set
 	MaxInflightDelta  int           // load cap on warm picks; negative = disabled
 	StayAfterMove     bool          // a key keeps the replica the load cap moved it to
+	KeyByConversation bool          // a set key and a conversation key instead of one key
 	Secret            string        // routing secret from SetSecret; "" when none installed
 }
 
@@ -126,6 +139,7 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 		s.MaxInflightDelta = *c.MaxInflightDelta
 	}
 	s.StayAfterMove = c.StayAfterMove
+	s.KeyByConversation = c.KeyByConversation
 	return s
 }
 
@@ -167,6 +181,10 @@ type Request struct {
 	// byte-weighted reuse metrics.
 	PromptBytes int
 
+	// conversation orders the replicas of the request's set when the model
+	// keys by conversation, and Key is then the set key. Nil otherwise.
+	conversation *Key
+
 	elapsed time.Duration // extraction cost, folded into ComputeSeconds
 }
 
@@ -199,6 +217,18 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 		// An explicit prompt_cache_key makes a request eligible
 		// regardless of size.
 		req.Outcome = OutcomeBelowFloor
+	case s.KeyByConversation:
+		req.Outcome = OutcomeKeyed
+		switch {
+		case path == "/v1/completions":
+			// A bare prompt opens no conversation: its prefix names the set.
+			system, user = user, nil
+		case path == "/v1/responses" && body["previous_response_id"] != nil:
+			// The input continues a stored response, so it holds the latest
+			// turn and not the first.
+			user = nil
+		}
+		req.Key, req.conversation = deriveKeys(s.Secret, salt, promptCacheKey, tools, system, user)
 	default:
 		req.Outcome = OutcomeKeyed
 		req.Key = deriveKey(s.Secret, salt, promptCacheKey, tools, system, user)
@@ -223,6 +253,31 @@ func deriveKey(secret, salt, promptCacheKey string, tools, system, user any) Key
 	budget -= len(systemB)
 	userB := flattenValue(user, budget)
 	return Key(cachesalt.Sum(KeyDomainTag, secret, salt, promptCacheKey, string(toolsB), string(systemB), string(userB)))
+}
+
+// deriveKeys computes the two keys of a model that keys by conversation:
+//
+//	set          = Sum(set tag, secret, salt, tools, system)
+//	conversation = Sum(conversation tag, set, prompt_cache_key, first user message, its length)
+//
+// tools and system are flattened and capped to prefixWindowCap each, so
+// large tool definitions leave the system prompt its own window. The first
+// user message names the conversation only without a prompt_cache_key: it is
+// flattened up to conversationWindowCap and hashed with the length of the
+// whole message. A request with neither has no conversation of its own and
+// gets the set key in that place.
+func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (set Key, conversation *Key) {
+	set = Key(cachesalt.Sum(setKeyDomainTag, secret, salt,
+		string(flattenValue(tools, prefixWindowCap)), string(flattenValue(system, prefixWindowCap))))
+	if promptCacheKey == "" && user == nil {
+		return set, &set
+	}
+	var window, length string
+	if promptCacheKey == "" {
+		window, length = string(flattenValue(user, conversationWindowCap)), strconv.Itoa(valueLen(user))
+	}
+	key := Key(cachesalt.Sum(conversationKeyDomainTag, string(set[:]), promptCacheKey, window, length))
+	return set, &key
 }
 
 // promptFields pulls the routing-relevant fields out of the parsed body in
