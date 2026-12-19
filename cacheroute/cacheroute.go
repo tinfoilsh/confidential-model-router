@@ -94,6 +94,7 @@ type Settings struct {
 	MinPromptBytes    int           // eligibility floor on whole-prompt bytes
 	SplitThresholdRPM float64       // per-key rpm per replica of warm set
 	MaxInflightDelta  int           // load cap on warm picks; negative = disabled
+	PlacesByWork      bool          // an enforced pool that places requests by prompt work
 	Secret            string        // routing secret from SetSecret; "" when none installed
 }
 
@@ -124,6 +125,7 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	if c.MaxInflightDelta != nil && *c.MaxInflightDelta >= 0 {
 		s.MaxInflightDelta = *c.MaxInflightDelta
 	}
+	s.PlacesByWork = c.PlaceByPromptWork && s.Mode == ModeEnforced
 	return s
 }
 
@@ -164,6 +166,16 @@ type Request struct {
 	// contents): the eligibility-floor input and the weight for the
 	// byte-weighted reuse metrics.
 	PromptBytes int
+	// PromptTokens estimates the prompt's tokens from its text. Turns
+	// identifies the prompt as it stood after each of its latest messages,
+	// the whole prompt last: a request continues an earlier one whose whole
+	// prompt is one of its turns. Answered is set when the prompt holds an
+	// answer of the model, which makes the request a later turn of its
+	// conversation. All three are set only for a model that places by
+	// prompt work, the last two only for a keyed request.
+	PromptTokens int
+	Turns        []uint64
+	Answered     bool
 
 	elapsed time.Duration // extraction cost, folded into ComputeSeconds
 }
@@ -200,6 +212,12 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 	default:
 		req.Outcome = OutcomeKeyed
 		req.Key = deriveKey(s.Secret, salt, promptCacheKey, tools, system, user)
+	}
+	if s.PlacesByWork {
+		req.PromptTokens, req.Turns, req.Answered = promptWork(body, path)
+		if req.Outcome != OutcomeKeyed {
+			req.Turns, req.Answered = nil, false
+		}
 	}
 	return req
 }

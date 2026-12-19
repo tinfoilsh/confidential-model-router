@@ -31,6 +31,13 @@ type CacheRouteConfig struct {
 	// omitted or negative disables the cap. A pointer so 0 and omitted
 	// stay distinguishable.
 	MaxInflightDelta *int `yaml:"max_inflight_delta,omitempty"`
+	// PlaceByPromptWork makes an enforced pool place requests by the prompt
+	// tokens that its replicas have still to compute: a request leaves the
+	// replica it would have for one that has far fewer. It needs engines
+	// that report the figure: while a replica that a request may go to
+	// reports none, the request is placed as without it. See
+	// docs/routing.md.
+	PlaceByPromptWork bool `yaml:"place_by_prompt_work,omitempty"`
 }
 
 // ReservationConfig dedicates a subset of a model's enclaves to the listed

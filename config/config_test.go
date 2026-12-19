@@ -338,3 +338,33 @@ func TestReservationConfigRejectsInvalidPools(t *testing.T) {
 		})
 	}
 }
+
+func TestCacheRouteParsesThePromptWorkSwitch(t *testing.T) {
+	const doc = `
+models:
+  placed:
+    repo: org/repo
+    enclaves: [a.example, b.example]
+    cache_route:
+      mode: enforced
+      place_by_prompt_work: %s
+  plain:
+    repo: org/repo
+    enclaves: [c.example]
+    cache_route:
+      mode: enforced
+`
+	cfg, err := FromBytes([]byte(fmt.Sprintf(doc, "true")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Models["placed"].CacheRoute.PlaceByPromptWork {
+		t.Error("place_by_prompt_work: true was not read")
+	}
+	if cfg.Models["plain"].CacheRoute.PlaceByPromptWork {
+		t.Error("a cache route without place_by_prompt_work places by prompt work")
+	}
+	if _, err := FromBytes([]byte(fmt.Sprintf(doc, "sometimes"))); err == nil {
+		t.Error("a place_by_prompt_work that is no boolean was accepted")
+	}
+}
