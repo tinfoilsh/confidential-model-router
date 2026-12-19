@@ -127,16 +127,15 @@ or a retry moves it on follows the in-flight cap alone.
 The engine does not count a request it has not queued yet, so the router adds
 to the figure the prompts of its own requests to the replica, only for the
 gap in which the engine cannot show them: from selection to the first
-generated token, the end of the request, or the second completed poll of
-that replica, whichever comes first. The first poll after selection may have
-sampled the engine before it queued the request; the second cannot have.
-At the nominal poll interval of one second a prompt is added for about two
-seconds at most, and a request the engine has already queued is counted
-twice for that time. A
-prompt counts at most 1,048,576 tokens, by its text at four bytes a token,
-tool calls and outputs included, without images, audio or files. The requests of the
-tool loop, and a request on the replica that retries it after another
-failed, are in the engine's figure alone.
+generated token, the end of the request, or the fourth completed poll of that
+replica, whichever comes first. Four polls are 3 to 4 seconds at the nominal
+poll interval of one second, which covers the upload of a large body and the
+work before the engine queues the request. A request the engine has already
+queued is counted twice until then. A prompt counts at most 1,048,576 tokens,
+by its text at four bytes a token, tool calls and outputs included, without
+images, audio or files. The requests of the tool loop, and a request on the
+replica that retries it after another failed, are in the engine's figure
+alone.
 
 A replica without a figure from the last 15 seconds is judged by
 `max_inflight_delta` alone: an engine that does not export the gauge, a
