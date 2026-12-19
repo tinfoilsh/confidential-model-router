@@ -108,9 +108,16 @@ conversation leaves its replica only when the wait there exceeds computing
 its prompt again elsewhere. A request that no replica is within the cap for
 stays on the first replica of its order.
 
+The engine does not count a request it has not queued yet, so the router adds
+to the figure the prompts of its own streamed requests to the replica that
+have produced no token yet: from dispatch to the first generated token or to
+the end of the request, and at most 1,048,576 tokens each. A request the
+engine already counts is counted twice until its first token. Requests that
+are not streamed, and those the tool loop sends, are in the engine's figure
+alone.
+
 A replica without a figure from the last 15 seconds is judged by
 `max_inflight_delta` as before: an engine that does not export the gauge, a
-failed poll, or a model without an overload policy, which is what starts the
-poll. A replica with a figure is not held to the in-flight cap, in the
-decision or at selection. The figure is as old as the last poll, so requests
-that arrive between two polls see the same value.
+failed poll, or a model without an overload policy, since the policy is what
+starts the poll. A replica with a figure is not held to the in-flight cap, in
+the decision or at selection.
