@@ -222,7 +222,7 @@ func TestAdmissionHarnessConfiguredCacheRoute(t *testing.T) {
 
 // TestAdmissionHarnessKeysByConversation sends the turns of several
 // conversations of one harness, whose tool definitions fill the prefix
-// window, to an enforced model whose set has grown to its three replicas.
+// window, to an enforced model whose set has grown beyond one replica.
 func TestAdmissionHarnessKeysByConversation(t *testing.T) {
 	previous := *cacheSaltEnabled
 	*cacheSaltEnabled = true
