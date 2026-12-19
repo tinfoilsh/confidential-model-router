@@ -21,8 +21,9 @@ const retentionFactor = 4
 
 // setShrinkHold is how long a set's rate must ask for fewer replicas,
 // without interruption, before the set of a model that keys by conversation
-// shrinks. It grows at once. A rate near a split threshold would otherwise
-// move conversations to the extra replica and back.
+// shrinks, to the largest size asked for in that time. It grows at once. A
+// rate near a split threshold would otherwise move conversations to the
+// extra replica and back.
 const setShrinkHold = 10 * time.Minute
 
 // sweepInterval and sweepChunk bound the background eviction of expired
@@ -97,10 +98,12 @@ type entry struct {
 	r    int
 
 	// held is the size the key's set holds under conversation keys, before
-	// the replicas available clip it, and heldSeen when the key's rate last
-	// asked for at least that size (see setSize).
+	// the replicas available clip it, heldSeen when the key's rate last
+	// asked for at least that size, and asked the largest size the rate has
+	// asked for since (see setSize).
 	held     int
 	heldSeen time.Time
+	asked    int
 
 	// moved is the replica the load cap last sent this key to, and
 	// movedSeen when the key was last routed there. Under StayAfterMove
@@ -428,8 +431,10 @@ func (s *Shadow) observeKeyed(model string, req *Request, candidates []Candidate
 	case routed == e.moved:
 		e.movedSeen = now
 	}
-	if wanted := replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(candidates)); wanted >= e.held || now.Sub(e.heldSeen) >= setShrinkHold {
-		e.held, e.heldSeen = wanted, now
+	wanted := replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(candidates))
+	e.asked = max(e.asked, wanted)
+	if wanted >= e.held || now.Sub(e.heldSeen) >= setShrinkHold {
+		e.held, e.heldSeen, e.asked = e.asked, now, 0
 	}
 	s.shiftCountLocked(model, e.home, e.r, home, res.r)
 	e.home, e.r = home, res.r
@@ -556,11 +561,16 @@ func (e *entry) peekRate(now time.Time) float64 {
 
 // setSize returns the size of the key's set among n replicas at the given
 // request rate. Under conversation keys the set keeps the size it holds until
-// the rate has asked for less for setShrinkHold.
+// the rate has asked for less for setShrinkHold, and then takes the largest
+// size the rate asked for in that time.
 func (e *entry) setSize(rpm float64, n int, now time.Time, cfg Settings) int {
 	r := replicationFactor(rpm, cfg.SplitThresholdRPM, n)
-	if cfg.KeyByConversation && now.Sub(e.heldSeen) < setShrinkHold {
-		r = max(r, min(e.held, n))
+	if cfg.KeyByConversation {
+		held := e.held
+		if now.Sub(e.heldSeen) >= setShrinkHold {
+			held = e.asked
+		}
+		r = max(r, min(held, n))
 	}
 	return r
 }
