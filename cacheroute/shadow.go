@@ -155,6 +155,12 @@ type Decision struct {
 	elapsed time.Duration
 }
 
+// Home returns the replica that the key ranks first, where its requests go
+// while load allows.
+func (d *Decision) Home() string {
+	return d.home
+}
+
 // Decide computes the routing decision for a keyed request on an enforced
 // pool. Nil when the request is not keyed or the pool is too small — the
 // caller falls back to random selection — and on a recovered panic, so a

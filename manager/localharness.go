@@ -54,3 +54,21 @@ func InstallFakeEnclaveForTest(em *EnclaveManager, modelName string, ts *httptes
 	em.stateMu.Unlock()
 	return nil
 }
+
+// PollPromptWorkForTest samples the metrics page of every enclave installed
+// for modelName once, through the enclave's own client, in place of the
+// poller that no test enclave runs.
+func PollPromptWorkForTest(ctx context.Context, em *EnclaveManager, modelName string) error {
+	model, ok := em.GetModel(modelName)
+	if !ok {
+		return fmt.Errorf("model %s not configured", modelName)
+	}
+	model.mu.RLock()
+	defer model.mu.RUnlock()
+	for _, enclave := range model.Enclaves {
+		enclave.metrics.client = &http.Client{Transport: enclave.client}
+		enclave.metrics.watchPromptWork(model.placesByWorkLocked())
+		enclave.metrics.scrape(ctx)
+	}
+	return nil
+}

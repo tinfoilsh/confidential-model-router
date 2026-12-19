@@ -1059,7 +1059,10 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			}
 		}
 
-		enclave, probeClaim, overloaded, retryAfter, waiting := model.SelectServing(cacheRouteOrder, true, poolPrimary, poolSpill, overloadPolicy)
+		// Nil unless the model places its requests by prompt work.
+		promptWork := em.PromptWork(modelName, cacheRouteReq, cacheRouteDecision, cacheRouteSettings)
+
+		enclave, probeClaim, overloaded, retryAfter, waiting := model.SelectServingByWork(promptWork, cacheRouteOrder, true, poolPrimary, poolSpill, overloadPolicy)
 		if hasConfiguredPriority && overloaded {
 			manager.PriorityOverloadAdmitsTotal.WithLabelValues(modelName).Inc()
 			overloaded = false
@@ -1137,6 +1140,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		} else if cacheRouteReq != nil {
 			cacheRouteShadow.Observe(modelName, cacheRouteReq, model.CacheRoutePoolIn(poolPrimary), enclave.String(), cacheRouteSettings)
 		}
+		promptWork.Forwarded()
 
 		// A claimed recovery probe travels with its request, so the
 		// enclave's outcome handlers can tell an owner's cancellation
@@ -1180,6 +1184,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				} else if cacheRouteReq != nil {
 					cacheRouteShadow.Observe(modelName, cacheRouteReq, model.CacheRoutePoolIn(poolPrimary), next.String(), cacheRouteSettings)
 				}
+				promptWork.Retried(next)
 				log.WithFields(log.Fields{"model": modelName, "failed_enclave": enclave.String(), "enclave": next.String()}).Warn("retrying backend 502 on another replica")
 				return next
 			})
