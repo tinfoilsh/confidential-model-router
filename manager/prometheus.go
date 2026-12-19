@@ -448,15 +448,15 @@ var (
 	// prompt work as they are sent to an enclave. size is heavy for a
 	// request with a large prompt to compute wherever it goes, light for any
 	// other. outcome is kept when prompt work places the request on the
-	// enclave that selection chose, would_move when it places the request
-	// on one with less prompt work while the request stays where selection
-	// sent it, and stale or unreported when it was not weighed because an
-	// enclave it could go to had no fresh sample or an engine that reports
-	// no figure.
+	// enclave that selection chose, moved when one with less prompt work
+	// took it, would_move when it places the request on one with less
+	// prompt work while the request stays where selection sent it, and
+	// stale or unreported when it was not weighed because an enclave it
+	// could go to had no fresh sample or an engine that reports no figure.
 	PromptWorkPlacementsTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "router_prompt_work_placements_total",
-			Help: "Requests of models placed by prompt work, by size (heavy, light) and outcome (kept, would_move, stale, unreported)",
+			Help: "Requests of models placed by prompt work, by size (heavy, light) and outcome (kept, moved, would_move, stale, unreported)",
 		},
 		[]string{"model", "size", "outcome"},
 	)

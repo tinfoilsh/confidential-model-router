@@ -40,9 +40,10 @@ type CacheRouteConfig struct {
 	// tokens that its replicas have still to compute. "observe" weighs each
 	// request on the replicas it may go to and counts where prompt work
 	// would place it, and leaves it on the replica it has without the
-	// setting. Any other value is off. It needs engines that report the
-	// figure: while a replica that a request may go to reports none, the
-	// request is not weighed. See docs/routing.md.
+	// setting. "enforce" sends each request to the replica that prompt work
+	// places it on. Any other value is off. It needs engines that report
+	// the figure: while a replica that a request may go to reports none,
+	// the request is not weighed. See docs/routing.md.
 	PlaceByPromptWork string `yaml:"place_by_prompt_work,omitempty"`
 }
 

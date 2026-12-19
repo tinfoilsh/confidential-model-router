@@ -32,7 +32,7 @@ func TestOnlyAnEnforcedPoolPlacesByPromptWork(t *testing.T) {
 		{"enforced", "", false},
 		{"enforced", "off", false},
 		{"enforced", "true", false},
-		{"enforced", "enforce", false},
+		{"enforced", "enforce", true},
 		{"shadow", "observe", false},
 		{"off", "observe", false},
 	} {
@@ -42,6 +42,26 @@ func TestOnlyAnEnforcedPoolPlacesByPromptWork(t *testing.T) {
 	}
 	if SettingsFrom(nil).PlacesByWork {
 		t.Error("a model without a cache route places by prompt work")
+	}
+}
+
+func TestOnlyAPoolThatEnforcesThePlacementMovesByPromptWork(t *testing.T) {
+	for _, tc := range []struct {
+		mode, set string
+		want      bool
+	}{
+		{"enforced", "enforce", true},
+		{"enforced", "observe", false},
+		{"enforced", "", false},
+		{"shadow", "enforce", false},
+		{"off", "enforce", false},
+	} {
+		if got := SettingsFrom(&config.CacheRouteConfig{Mode: tc.mode, PlaceByPromptWork: tc.set}).MovesByWork; got != tc.want {
+			t.Errorf("mode %s, place_by_prompt_work %q: moves by work = %t, want %t", tc.mode, tc.set, got, tc.want)
+		}
+	}
+	if SettingsFrom(nil).MovesByWork {
+		t.Error("a model without a cache route moves by prompt work")
 	}
 }
 
@@ -60,6 +80,7 @@ func TestAnUnrecognizedPromptWorkSettingIsLoggedOnce(t *testing.T) {
 		{"", 0},
 		{"off", 0},
 		{"observe", 0},
+		{"enforce", 0},
 		{"observ", 1},
 		{"observ", 0},
 		{"true", 1},
