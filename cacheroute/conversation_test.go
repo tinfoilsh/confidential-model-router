@@ -408,7 +408,7 @@ func TestPromptWorkCap(t *testing.T) {
 	check("a first turn leaves beyond the margin", first, pendingBy(map[string]int{home: margin + 1}), next, true)
 	check("a later turn adds its own prompt to the margin", later, pendingBy(map[string]int{home: margin + own}), home, false)
 	check("a later turn leaves when the wait exceeds its own prompt", later, pendingBy(map[string]int{home: margin + own + 1}), next, true)
-	check("no replica within the cap keeps the request home", first, pendingBy(map[string]int{home: 9 * margin, next: 9 * margin, last: 9 * margin}), home, false)
+	check("every replica over the bound, the least pending serves", first, pendingBy(map[string]int{home: 3000 * margin, next: 60 * margin, last: 500 * margin}), next, true)
 	if d := s.Decide(model, first, pendingBy(map[string]int{next: margin + 1}), cfg); !slices.Equal(d.Order, []string{home, last, next}) {
 		t.Fatalf("a replica over the cap must sink below those within it: %v", d.Order)
 	}
@@ -422,6 +422,7 @@ func TestPromptWorkCap(t *testing.T) {
 		return pool
 	}
 	check("pending prompt tokens within the bound do not lift the in-flight cap", first, at(9, true, nil), next, true)
+	check("the least pending serves among the replicas within the in-flight cap", first, at(9, true, map[string]int{home: 2 * margin, next: 60 * margin, last: 500 * margin}), next, true)
 	check("a replica without a fresh figure keeps the in-flight cap", first, at(9, false, nil), next, true)
 	uncapped := cfg
 	uncapped.MaxInflightDelta = -1

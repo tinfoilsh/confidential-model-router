@@ -139,15 +139,23 @@ func cappedPick(ranked []Candidate, r, delta int) (host string, demoted bool) {
 // it puts the set in the conversation key's rendezvous order, in place, and
 // takes the first candidate of ranked within the load cap (see withinCap): a
 // replica of the set, else the next replica of the set key's order, which
-// demoted reports. When the cap allows no candidate the request stays on the
-// first replica of its order.
+// demoted reports. When every candidate within the in-flight limit is over
+// the request's bound of pending prompt tokens, the one of them with the
+// least pending serves.
 func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted bool) {
 	if req.conversation == nil {
 		return cappedPick(ranked, r, delta)
 	}
 	copy(ranked, rank(*req.conversation, ranked[:r]))
 	limit := inFlightLimit(ranked, delta)
-	i := max(slices.IndexFunc(ranked, func(c Candidate) bool { return req.withinCap(c, limit) }), 0)
+	i := slices.IndexFunc(ranked, func(c Candidate) bool { return req.withinCap(c, limit) })
+	if i < 0 {
+		for j, c := range ranked {
+			if c.InFlight <= limit && (i < 0 || c.PendingTokens < ranked[i].PendingTokens) {
+				i = j
+			}
+		}
+	}
 	return ranked[i].Host, i >= r
 }
 
