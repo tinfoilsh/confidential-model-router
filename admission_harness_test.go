@@ -358,8 +358,11 @@ func TestAdmissionHarnessCountsUnstartedPrompts(t *testing.T) {
 	failing.Store(false)
 	client, done := dispatch()
 	proceed <- struct{}{}
-	// The write that carries the second token starts after the write of the
-	// first one, and the first-token hook inside it, have returned.
+	// The second token leaves the backend once the client has the first, so
+	// each comes in its own write, and the write that carries the second
+	// starts after that of the first, with its first-token hook, has returned.
+	for !strings.Contains(<-client.wrote, "first") {
+	}
 	proceed <- struct{}{}
 	for !strings.Contains(<-client.wrote, "second") {
 	}
