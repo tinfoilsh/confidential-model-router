@@ -127,54 +127,63 @@ func TestKeyByConversationWithoutAFirstMessage(t *testing.T) {
 	}
 }
 
-// TestDeriveKeysPinned pins the construction of both keys against a
+// TestDeriveKeysPinned pins the construction of the keys against a
 // hand-framed reference and against goldens from an independent
 // implementation (Python hashlib): changing it re-homes every key of the
 // models that key by conversation.
 func TestDeriveKeysPinned(t *testing.T) {
 	const secret = "test-routing-secret-0123456789abcdef"
-	body := map[string]any{
-		"messages": []any{
-			map[string]any{"role": "system", "content": "sys prompt"},
+	body := func(system string) map[string]any {
+		return map[string]any{"messages": []any{
+			map[string]any{"role": "system", "content": system},
 			map[string]any{"role": "user", "content": "user prompt"},
-		},
+		}}
 	}
 	settings := Settings{Mode: ModeShadow, MinPromptBytes: 1, Secret: secret, KeyByConversation: true}
 	lp := func(s string) string {
 		n := len(s)
 		return string([]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}) + s
 	}
-	wantSet := Key(cachesalt.Sum(setKeyDomainTag, secret, testSalt, "", lp("sys prompt")))
+	// A system prompt that fills its window is shared by a set; its window
+	// holds a length and the bytes that fit after it.
+	shared := strings.Repeat("s", 2*prefixWindowCap)
+	set := Key(cachesalt.Sum(setKeyDomainTag, secret, testSalt, "", lp(shared[:prefixWindowCap-4])))
+	short := Key(cachesalt.Sum(setKeyDomainTag, secret, testSalt, "", lp("sys prompt")))
+	named := func(set Key, promptCacheKey, window, length string) Key {
+		return Key(cachesalt.Sum(conversationKeyDomainTag, string(set[:]), promptCacheKey, window, length))
+	}
 
 	for _, tt := range []struct {
-		name               string
-		body               map[string]any
-		want               Key
-		golden             string
-		goldenConversation string
+		name                          string
+		body                          map[string]any
+		wantKey, wantConversation     Key
+		goldenKey, goldenConversation string
 	}{
 		{
-			"first user message", body,
-			Key(cachesalt.Sum(conversationKeyDomainTag, string(wantSet[:]), "", lp("user prompt"), "11")),
-			"b2858463d6696af23c9f6ab5176dd06879cc02c73d3be064ad37d0949b73570b",
-			"5c5fe815aa34a28b08af1620094839079b2f9bb76b67c855c5e437339b77517b",
+			"first user message", body(shared), set, named(set, "", lp("user prompt"), "11"),
+			"2ea5a9495fa7f33308f2eb96cd99bca0132f32cb6e87822a70309dfd780f3f67",
+			"2f35b9f6b6aeb7b5f5ff39f9311b79504bef926bece221accfa79b560a023329",
 		},
 		{
-			"prompt_cache_key", withCacheKey(body, "group-1"),
-			Key(cachesalt.Sum(conversationKeyDomainTag, string(wantSet[:]), "group-1", "", "")),
-			"b2858463d6696af23c9f6ab5176dd06879cc02c73d3be064ad37d0949b73570b",
-			"3a19c6ccd31762ece60c04f63fc2a2fe80a3586f7dab16681496e93180c4b89a",
+			"prompt_cache_key", withCacheKey(body(shared), "group-1"), set, named(set, "group-1", "", ""),
+			"2ea5a9495fa7f33308f2eb96cd99bca0132f32cb6e87822a70309dfd780f3f67",
+			"b464da366a09b6c936cdb913ee66948b5cc2c731d5b2e0c4e1486283a6934179",
+		},
+		{
+			"too little shared for a set", body("sys prompt"), named(short, "", lp("user prompt"), "11"), named(short, "", lp("user prompt"), "11"),
+			"5c5fe815aa34a28b08af1620094839079b2f9bb76b67c855c5e437339b77517b",
+			"5c5fe815aa34a28b08af1620094839079b2f9bb76b67c855c5e437339b77517b",
 		},
 	} {
 		got := ExtractRequest(tt.body, "/v1/chat/completions", testSalt, settings)
 		if got.Outcome != OutcomeKeyed || got.conversation == nil {
 			t.Fatalf("%s: not keyed by conversation: %s", tt.name, got.Outcome)
 		}
-		if got.Key != wantSet || *got.conversation != tt.want {
-			t.Fatalf("%s: keys = %x, %x, want hand-framed %x, %x", tt.name, got.Key, *got.conversation, wantSet, tt.want)
+		if got.Key != tt.wantKey || *got.conversation != tt.wantConversation {
+			t.Fatalf("%s: keys = %x, %x, want hand-framed %x, %x", tt.name, got.Key, *got.conversation, tt.wantKey, tt.wantConversation)
 		}
-		if set, conversation := hex.EncodeToString(got.Key[:]), hex.EncodeToString(got.conversation[:]); set != tt.golden || conversation != tt.goldenConversation {
-			t.Fatalf("%s: keys = %s, %s, want golden %s, %s", tt.name, set, conversation, tt.golden, tt.goldenConversation)
+		if key, conversation := hex.EncodeToString(got.Key[:]), hex.EncodeToString(got.conversation[:]); key != tt.goldenKey || conversation != tt.goldenConversation {
+			t.Fatalf("%s: keys = %s, %s, want golden %s, %s", tt.name, key, conversation, tt.goldenKey, tt.goldenConversation)
 		}
 	}
 }
@@ -297,6 +306,33 @@ func TestRequestWithoutAConversationBalancesInItsSet(t *testing.T) {
 	busy := Pool{Size: 4, Candidates: loaded(setOrder[0], 3, setOrder[1], 1, setOrder[2], 0, setOrder[3], 0)}
 	if d := s.Decide(model, req, busy, cfg); d.Order[0] != setOrder[1] {
 		t.Fatalf("a request that names no conversation must take the least loaded replica of its set, %s: %v", setOrder[1], d.Order)
+	}
+}
+
+// TestNoSharedPrefixSpreadsConversationsOverThePool sends the conversations
+// of a caller with no tools and a short system prompt.
+func TestNoSharedPrefixSpreadsConversationsOverThePool(t *testing.T) {
+	s, _, _ := newTestShadow(t)
+	model := "conversation-" + t.Name()
+	cfg := byConversation()
+	pool := Pool{Size: 4, Candidates: hosts("a", "b", "c", "d")}
+	homes := map[string]bool{}
+	for _, conversation := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"} {
+		first := strings.Repeat("u", 5000) + conversation
+		req := ExtractRequest(chatBody("sys", first), "/v1/chat/completions", testSalt, cfg)
+		if req.conversation == nil || req.Key != *req.conversation {
+			t.Fatalf("with too little shared for a set, the conversation key must be the request's one key")
+		}
+		d := s.Decide(model, req, pool, cfg)
+		later := chatBody("sys", first)
+		later["messages"] = append(later["messages"].([]any), map[string]any{"role": "assistant", "content": "answer"})
+		if again := s.Decide(model, ExtractRequest(later, "/v1/chat/completions", testSalt, cfg), pool, cfg); again.Order[0] != d.Order[0] {
+			t.Fatalf("a later turn must stay on its conversation's replica %s: %v", d.Order[0], again.Order)
+		}
+		homes[d.Order[0]] = true
+	}
+	if len(homes) < 3 {
+		t.Fatalf("twelve conversations with no shared prefix must spread over the pool of four, not stay in a set: %v", homes)
 	}
 }
 

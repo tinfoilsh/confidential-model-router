@@ -265,10 +265,13 @@ func deriveKey(secret, salt, promptCacheKey string, tools, system, user any) Key
 // large tool definitions leave the system prompt its own window. The first
 // user message names the conversation only without a prompt_cache_key: it is
 // flattened up to conversationWindowCap and hashed with the length of the
-// whole message. A request with neither has the set key alone.
-func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (set Key, conversation *Key) {
-	set = Key(cachesalt.Sum(setKeyDomainTag, secret, salt,
-		string(flattenValue(tools, prefixWindowCap)), string(flattenValue(system, prefixWindowCap))))
+// whole message. A request with neither has the set key alone. When tools and
+// system flatten to less than prefixWindowCap together, too little is shared
+// for a set: the conversation key is the request's one key, ranked over the
+// whole pool.
+func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (key Key, conversation *Key) {
+	toolsB, systemB := flattenValue(tools, prefixWindowCap), flattenValue(system, prefixWindowCap)
+	set := Key(cachesalt.Sum(setKeyDomainTag, secret, salt, string(toolsB), string(systemB)))
 	if promptCacheKey == "" && user == nil {
 		return set, nil
 	}
@@ -276,8 +279,11 @@ func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (s
 	if promptCacheKey == "" {
 		window, length = string(flattenValue(user, conversationWindowCap)), strconv.Itoa(valueLen(user))
 	}
-	key := Key(cachesalt.Sum(conversationKeyDomainTag, string(set[:]), promptCacheKey, window, length))
-	return set, &key
+	named := Key(cachesalt.Sum(conversationKeyDomainTag, string(set[:]), promptCacheKey, window, length))
+	if len(toolsB)+len(systemB) < prefixWindowCap {
+		return named, &named
+	}
+	return set, &named
 }
 
 // promptFields pulls the routing-relevant fields out of the parsed body in
