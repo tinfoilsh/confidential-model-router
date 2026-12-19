@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -301,9 +302,10 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 		}
 	}
 	// A figure that cannot be one, a series that comes twice, a state that
-	// the router does not know or one without its other make the engine one
-	// that reports none: its request counts stand.
-	states, series, whole := map[string]int{}, map[string]bool{}, true
+	// the router does not know or one without its other under the same
+	// labels make the engine one that reports none: its request counts
+	// stand. series holds, for each state, the other labels of its series.
+	series, whole := map[string]map[string]bool{pendingPromptRunning: {}, pendingPromptQueued: {}}, true
 	for _, sample := range families[pendingPromptMetricName].GetMetric() {
 		value := math.NaN()
 		switch {
@@ -317,21 +319,20 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 		for _, label := range sample.GetLabel() {
 			if label.GetName() == pendingPromptStateLabel {
 				state = label.GetValue()
+				continue
 			}
 			labels = append(labels, label.GetName()+pendingPromptLabelsSplit+label.GetValue())
 		}
 		slices.Sort(labels)
 		id := strings.Join(labels, pendingPromptLabelsSplit)
-		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || series[id] ||
-			(state != pendingPromptRunning && state != pendingPromptQueued) {
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || series[state] == nil || series[state][id] {
 			whole = false
 			break
 		}
-		series[id] = true
-		states[state]++
+		series[state][id] = true
 		counts.pending += value
 	}
-	counts.hasPending = whole && states[pendingPromptRunning] > 0 && states[pendingPromptRunning] == states[pendingPromptQueued]
+	counts.hasPending = whole && len(series[pendingPromptRunning]) > 0 && maps.Equal(series[pendingPromptRunning], series[pendingPromptQueued])
 	if !counts.hasPending {
 		counts.pending = 0
 	}
