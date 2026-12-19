@@ -270,13 +270,13 @@ func TestDecideByConversation(t *testing.T) {
 	}
 }
 
-func TestSetStaysWhereTheLoadCapMovedIt(t *testing.T) {
+func TestKeyByConversationKeepsNoMove(t *testing.T) {
 	s, _, _ := newTestShadow(t)
 	model := "conversation-" + t.Name()
-	cfg := byConversation()
-	cfg.StayAfterMove = true
-	turn := func(conversation string) *Request {
-		return ExtractRequest(harnessBody("sys", conversation), "/v1/chat/completions", testSalt, cfg)
+	four := 4
+	cfg := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: true, StayAfterMove: true, MaxInflightDelta: &four})
+	turn := func(conversation string, turns ...string) *Request {
+		return ExtractRequest(harnessBody("sys", conversation, turns...), "/v1/chat/completions", testSalt, cfg)
 	}
 	setOrder := rankedHosts(turn("1").Key, hosts("a", "b", "c"))
 
@@ -285,8 +285,10 @@ func TestSetStaysWhereTheLoadCapMovedIt(t *testing.T) {
 		t.Fatalf("the cap must move the request to the next replica of the set key's order %s: %v demoted=%v", setOrder[1], moving.Order, moving.demoted)
 	}
 	s.ObserveLanding(model, turn("1"), moving, moving.Order[0], cfg)
-	if d := s.Decide(model, turn("2"), loadedBy(nil), cfg); d.Order[0] != setOrder[1] {
-		t.Fatalf("the replica the cap moved the set to must serve its other conversations too: %v", d.Order)
+	for _, conversation := range []string{"1", "2"} {
+		if d := s.Decide(model, turn(conversation, "follow-up"), loadedBy(nil), cfg); d.Order[0] != setOrder[0] {
+			t.Fatalf("a later turn of conversation %s must go where its keys point, %s, whatever the cap moved before: %v", conversation, setOrder[0], d.Order)
+		}
 	}
 }
 

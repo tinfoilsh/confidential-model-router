@@ -138,7 +138,8 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	if c.MaxInflightDelta != nil && *c.MaxInflightDelta >= 0 {
 		s.MaxInflightDelta = *c.MaxInflightDelta
 	}
-	s.StayAfterMove = c.StayAfterMove
+	// A conversation's replica follows from its key, so no move is kept.
+	s.StayAfterMove = c.StayAfterMove && !c.KeyByConversation
 	s.KeyByConversation = c.KeyByConversation
 	return s
 }
