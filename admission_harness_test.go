@@ -290,6 +290,87 @@ func TestAdmissionHarnessKeysByConversation(t *testing.T) {
 	}
 }
 
+// writeSignals reports each body write the router makes to the client.
+type writeSignals struct {
+	*httptest.ResponseRecorder
+	wrote chan string
+}
+
+func (w *writeSignals) Write(b []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(b)
+	w.wrote <- string(b)
+	return n, err
+}
+
+// TestAdmissionHarnessCountsUnstartedPrompts follows the prompt work a
+// replica holds for one streamed request of 4,000 bytes: from its dispatch
+// to its first generated token, or to its end when it generates none.
+func TestAdmissionHarnessCountsUnstartedPrompts(t *testing.T) {
+	const promptTokens = 1000
+	cfg := fmt.Sprintf("models:\n  %s:\n    repo: org/test\n    enclaves: [replica-a, replica-b]\n    cache_route: {mode: shadow}\n", admissionTestModel)
+	arrived, proceed := make(chan struct{}), make(chan struct{})
+	var failing atomic.Bool
+	em, handler := newAdmissionHarnessWithConfig(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"rate_limit":{"decision":"allowed","retry_after_seconds":0}}`)
+	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-proceed
+		if failing.Load() {
+			http.Error(w, "engine failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, token := range []string{"first", "second"} {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", token)
+			w.(http.Flusher).Flush()
+			<-proceed
+		}
+		io.WriteString(w, "data: [DONE]\n\n")
+	}), "", false, []byte(cfg))
+	// A failed check must not leave the backend waiting when its server closes.
+	t.Cleanup(func() { close(proceed) })
+	model, _ := em.GetModel(admissionTestModel)
+	replica := func() cacheroute.Candidate { return model.CacheRoutePool().Candidates[0] }
+	body := fmt.Sprintf(`{"model":"gpt-oss-120b","stream":true,"messages":[{"role":"user","content":%q}]}`, strings.Repeat("x", promptTokens*4))
+	dispatch := func() (*writeSignals, chan struct{}) {
+		t.Helper()
+		client := &writeSignals{httptest.NewRecorder(), make(chan string, 16)}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			handler.ServeHTTP(client, admissionRequest("/v1/chat/completions", body, "tk_test"))
+		}()
+		<-arrived
+		if got := replica().PendingTokens; got != promptTokens {
+			t.Fatalf("a dispatched request with no token yet counts for %d pending prompt tokens, want %d", got, promptTokens)
+		}
+		return client, done
+	}
+
+	failing.Store(true)
+	_, done := dispatch()
+	proceed <- struct{}{}
+	<-done
+	if got := replica().PendingTokens; got != 0 {
+		t.Fatalf("a request that ended without a token left %d pending prompt tokens", got)
+	}
+
+	failing.Store(false)
+	client, done := dispatch()
+	proceed <- struct{}{}
+	// The write that carries the second token starts after the write of the
+	// first one, and the first-token hook inside it, have returned.
+	proceed <- struct{}{}
+	for !strings.Contains(<-client.wrote, "second") {
+	}
+	if got := replica(); got.PendingTokens != 0 || got.InFlight != 1 {
+		t.Fatalf("after its first token an open stream must hold no pending prompt tokens: %d pending, %d in flight", got.PendingTokens, got.InFlight)
+	}
+	proceed <- struct{}{}
+	<-done
+	handler.client.refreshes.Wait()
+}
+
 func TestAdmissionHandlerUnknownModel(t *testing.T) {
 	const unknownModel = "unknown-model"
 	var admissions, backends atomic.Int64

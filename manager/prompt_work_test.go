@@ -41,6 +41,15 @@ func TestCacheRoutePoolCarriesPendingPromptTokens(t *testing.T) {
 	if c := candidate("silent"); c.PendingKnown {
 		t.Fatal("an engine that reports no pending prompt tokens must have no figure")
 	}
+	started := m.Enclaves["reporting"].ChargePrompt(700)
+	if c := candidate("reporting"); c.PendingTokens != 2200 {
+		t.Fatalf("pending prompt tokens = %d, want the engine's 1500 and the 700 of a request with no token yet", c.PendingTokens)
+	}
+	started()
+	started()
+	if c := candidate("reporting"); c.PendingTokens != 1500 {
+		t.Fatalf("pending prompt tokens = %d after the request's first token, want the engine's 1500", c.PendingTokens)
+	}
 	counts, _ := metrics.latestSample()
 	metrics.updateLatest(counts, time.Now().Add(-sampleStalenessLimit-time.Second))
 	if c := candidate("reporting"); c.PendingKnown {

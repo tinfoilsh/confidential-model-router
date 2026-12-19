@@ -251,6 +251,25 @@ func TestFirstTokenIgnoresChatControlEvents(t *testing.T) {
 	}
 }
 
+func TestFirstTokenHookRunsOnceAtTheFirstToken(t *testing.T) {
+	now := time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC)
+	lw := newSSELatencyWriter("ft-hook", &now)
+	calls := 0
+	lw.onFirstToken = func() { calls++ }
+
+	lw.WriteHeader(200)
+	writeChunk(t, lw, "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n")
+	if calls != 0 {
+		t.Fatalf("the hook ran %d times before any generated token", calls)
+	}
+	for _, token := range []string{"Hello", " there"} {
+		writeChunk(t, lw, "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\""+token+"\"}}]}\n\n")
+	}
+	if calls != 1 {
+		t.Fatalf("the hook ran %d times for a stream of two tokens, want once at the first", calls)
+	}
+}
+
 func TestFirstTokenIgnoresResponsesControlEvents(t *testing.T) {
 	const model = "ft-responses-control"
 	t0 := time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC)

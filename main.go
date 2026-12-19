@@ -1188,6 +1188,10 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		if isStreaming && latencyMetricPaths[r.URL.Path] {
 			lw = newLatencyWriter(w, requestStart, modelName, enclave.String(), poolLabel, admission.priorityClass())
 			lw.promptUsage = promptUsage
+			// The replica holds the prompt as pending work until the first
+			// generated token, or until a request that produces none ends.
+			lw.onFirstToken = enclave.ChargePrompt(cacheRouteReq.PromptTokens())
+			defer lw.onFirstToken()
 			// finish must run via defer: a backend that dies mid-stream
 			// unwinds ServeHTTP with http.ErrAbortHandler, and that request
 			// must still be counted as failed-before-first-token. served

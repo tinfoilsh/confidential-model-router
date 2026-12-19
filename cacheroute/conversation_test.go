@@ -304,7 +304,7 @@ func TestPromptWorkCap(t *testing.T) {
 	cfg.MaxPendingTokens = margin
 	first := ExtractRequest(harnessBody("sys", "conversation"), "/v1/chat/completions", testSalt, cfg)
 	later := ExtractRequest(harnessBody("sys", "conversation", "follow-up"), "/v1/chat/completions", testSalt, cfg)
-	own := later.PromptBytes / promptBytesPerToken
+	own := later.PromptTokens()
 	order := s.Decide(model, first, pendingBy(nil), cfg).Order
 	home, next, last := order[0], order[1], order[2]
 	check := func(why string, req *Request, pool Pool, want string, demoted bool) {
@@ -372,6 +372,17 @@ func TestLaterTurn(t *testing.T) {
 		if got := laterTurn(tt.body, tt.path); got != tt.want {
 			t.Errorf("%s: later turn = %v, want %v", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestPromptTokens(t *testing.T) {
+	for bytes, want := range map[int]int{4000: 1000, 8 * maxPromptTokens: maxPromptTokens} {
+		if got := (&Request{PromptBytes: bytes}).PromptTokens(); got != want {
+			t.Errorf("a prompt of %d bytes counts for %d tokens, want %d", bytes, got, want)
+		}
+	}
+	if got := (*Request)(nil).PromptTokens(); got != 0 {
+		t.Errorf("no request counts for %d tokens, want none", got)
 	}
 }
 

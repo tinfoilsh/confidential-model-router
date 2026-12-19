@@ -62,8 +62,12 @@ const prefixWindowCap = 1024
 const conversationWindowCap = 16 * prefixWindowCap
 
 // promptBytesPerToken converts a prompt's size in bytes to the tokens an
-// engine counts, for the prompt-work cap.
-const promptBytesPerToken = 4
+// engine counts, for the prompt-work cap. maxPromptTokens is the largest
+// context served: one request counts for no more, however large its body.
+const (
+	promptBytesPerToken = 4
+	maxPromptTokens     = 1 << 20
+)
 
 const (
 	// DefaultRetention is the assumed KV-retention window: a replica that
@@ -246,7 +250,7 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 			// The replica the keys point to is taken to hold the prompt, so
 			// the request leaves it only when the wait there exceeds
 			// computing the whole prompt elsewhere.
-			req.pendingBound += req.PromptBytes / promptBytesPerToken
+			req.pendingBound += req.PromptTokens()
 		}
 	default:
 		req.Outcome = OutcomeKeyed
@@ -326,6 +330,15 @@ func promptFields(body map[string]any, path string) (tools, system, user any) {
 		}
 	}
 	return tools, system, user
+}
+
+// PromptTokens estimates the request's prompt in engine tokens, zero for no
+// request.
+func (req *Request) PromptTokens() int {
+	if req == nil {
+		return 0
+	}
+	return min(req.PromptBytes/promptBytesPerToken, maxPromptTokens)
 }
 
 // laterTurn reports whether the request continues a conversation: its history
