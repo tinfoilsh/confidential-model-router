@@ -78,7 +78,9 @@ cache_route:
 Tier and pool selection do not change. Among the replicas of the tier and
 pool selected for a request, the request keeps the replica it would have
 without the setting unless another scores lower by more than 8,192 tokens.
-A replica's score is the sum of:
+`max_inflight_delta` only chooses the replica that the others are compared
+against: a replica over the cap takes the request when it scores that much
+lower. A replica's score is the sum of:
 
 - its pending prompt tokens: the engine's
   `vllm:remaining_uncached_prefill_tokens` series at the last poll, plus the
@@ -92,14 +94,15 @@ A replica's score is the sum of:
 
 The router polls the replicas of such a pool whether or not it has an
 overload policy. A replica has no figure when its engine does not export the
-series or its last sample is older than 3 seconds. While that is true of a
-replica that a request could go to, the request is placed as without the
-setting.
+series or the router asked for its last sample more than 3 seconds ago.
+While that is true of a replica that a request could go to, the request is
+placed as without the setting.
 
-`router_prompt_work_placements_total{size,outcome}` counts the requests of
-such a pool: `kept` and `moved` for those that were scored, `stale` and
-`unreported` for those that were not. `router_backend_pending_prompt_tokens`
-is each replica's figure and `router_backend_prompt_work_reported` whether it
-has one. The router remembers the prompts of its latest 65,536 forwarded
-requests, hashed, to tell what a request continues; each router instance
-knows its own requests only.
+`router_prompt_work_placements_total{model,size,outcome}` counts the requests
+of such a pool: `kept` and `moved` for those that were scored, `stale` and
+`unreported` for those that were not.
+`router_backend_pending_prompt_tokens{model,enclave}` is each replica's
+figure and `router_backend_prompt_work_reported{model,enclave}` whether it
+has one. To tell what a request continues, the router keeps a hash of the
+latest prompt of up to 65,536 conversations of requests with a routing key;
+each router instance knows its own requests only.
