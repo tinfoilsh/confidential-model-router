@@ -24,10 +24,10 @@ import (
 //     wherever it goes, heavyRunningTokens for each request that the replica
 //     holds.
 //
-// The request keeps the replica that selection chose unless another scores
-// lower by more than promptWorkMargin. A replica without a fresh report has
-// no figure: while one of the replicas weighed is such a replica, the
-// request keeps the replica that selection chose.
+// The request keeps the replica that selection chose unless another, which
+// the load cap accepts, scores lower by more than promptWorkMargin. A replica
+// without a fresh report has no figure: while one of the replicas weighed is
+// such a replica, the request keeps the replica that selection chose.
 
 const (
 	// heavyPromptTokens is how many prompt tokens a request has to compute
@@ -292,12 +292,15 @@ func (w *PromptWork) score(e *Enclave, now time.Time) (score float64, unusable s
 // the one that selection picked among them, unless another scores lower by
 // more than promptWorkMargin. Then it is the one that scores lowest, and of
 // several with that score the one that order names first, or any of them
-// when order names none. While a candidate has no score the request is not
-// weighed and chosen takes it.
-func (w *PromptWork) place(chosen *Enclave, candidates []*Enclave, order []string, now time.Time) *Enclave {
+// when order names none. A replica that holds more than loadCap requests of
+// the router beyond the candidate with the fewest takes no request from
+// chosen; a negative loadCap is no cap. While a candidate has no score the
+// request is not weighed and chosen takes it.
+func (w *PromptWork) place(chosen *Enclave, candidates []*Enclave, order []string, loadCap int, now time.Time) *Enclave {
 	w.outcome = promptWorkKept
 	scores := make([]float64, len(candidates))
 	var limit float64
+	fewest := chosen.inflight.Load()
 	for i, enclave := range candidates {
 		score, unusable := w.score(enclave, now)
 		if unusable != "" {
@@ -308,10 +311,14 @@ func (w *PromptWork) place(chosen *Enclave, candidates []*Enclave, order []strin
 		if enclave == chosen {
 			limit = score - promptWorkMargin
 		}
+		fewest = min(fewest, enclave.inflight.Load())
 	}
 	best, lowest, first, ties := chosen, limit, 0, 0
 	for i, enclave := range candidates {
 		if enclave == chosen || scores[i] >= limit {
+			continue
+		}
+		if loadCap >= 0 && enclave.inflight.Load()-fewest > int64(loadCap) {
 			continue
 		}
 		rank := slices.Index(order, enclave.host)

@@ -78,9 +78,9 @@ cache_route:
 Tier and pool selection do not change. Among the replicas of the tier and
 pool selected for a request, the request keeps the replica it would have
 without the setting unless another scores lower by more than 8,192 tokens.
-`max_inflight_delta` only chooses the replica that the others are compared
-against: a replica over the cap takes the request when it scores that much
-lower. A replica's score is the sum of:
+`max_inflight_delta` bounds the move: a replica that holds more requests of
+this router than the cap above the least loaded one takes no request from
+another. A replica's score is the sum of:
 
 - its pending prompt tokens: the engine's
   `vllm:remaining_uncached_prefill_tokens` series at the last poll, plus the

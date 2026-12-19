@@ -516,6 +516,16 @@ func (m *Model) placesByWorkLocked() bool {
 	return cacheroute.SettingsFrom(m.CacheRoute).PlacesByWork
 }
 
+// loadCapLocked returns the model's cap on how many more requests a backend
+// may hold than the least loaded one to take a request for its cache or its
+// prompt work, negative for none. The caller must hold m.mu.
+func (m *Model) loadCapLocked() int {
+	if m.CacheRoute == nil || m.CacheRoute.MaxInflightDelta == nil {
+		return -1
+	}
+	return *m.CacheRoute.MaxInflightDelta
+}
+
 // HasHealthyEnclave reports whether the caller's pools have an enclave with
 // unexpired attestation and a closed circuit breaker. Used by the auto router
 // to skip models whose backends cannot accept requests.

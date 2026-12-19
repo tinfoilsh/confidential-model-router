@@ -98,7 +98,7 @@ func TestOfReplicasWithTheLeastWorkTheCacheRoutesNextTakesTheRequest(t *testing.
 		hosts := map[string]int{}
 		for range 64 {
 			work := em.PromptWork(workTestModel, unkeyed(1000), nil, workTestSettings)
-			hosts[work.place(a, candidates, order, time.Now()).host]++
+			hosts[work.place(a, candidates, order, -1, time.Now()).host]++
 		}
 		return hosts
 	}
@@ -110,6 +110,46 @@ func TestOfReplicasWithTheLeastWorkTheCacheRoutesNextTakesTheRequest(t *testing.
 	// Replicas that the order does not name each take their part.
 	if hosts := picked([]string{"a"}, a, b, c); hosts["b"] == 0 || hosts["c"] == 0 || hosts["a"] != 0 {
 		t.Errorf("without an order between b and c, placed %v", hosts)
+	}
+}
+
+func TestTheLoadCapBoundsWhereARequestMovesForPromptWork(t *testing.T) {
+	em, m := newWorkManager(), newTestModel("a", "b", "c")
+	a, b, c := m.Enclaves["a"], m.Enclaves["b"], m.Enclaves["c"]
+	loadCap := 2
+	capped := &config.CacheRouteConfig{Mode: "enforced", MaxInflightDelta: &loadCap, PlaceByPromptWork: true}
+	for _, tc := range []struct {
+		name     string
+		route    *config.CacheRouteConfig
+		inflight int64
+		want     string
+	}{
+		{"a replica over the cap", capped, 3, "c"},
+		{"a replica at the cap", capped, 2, "b"},
+		{"no cap", &config.CacheRouteConfig{Mode: "enforced", PlaceByPromptWork: true}, 3, "b"},
+	} {
+		m.CacheRoute = tc.route
+		reports(a, 50_000, 0)
+		reports(b, 0, 0)
+		reports(c, 20_000, 0)
+		b.inflight.Store(tc.inflight)
+		work := em.PromptWork(workTestModel, unkeyed(1000), nil, workTestSettings)
+		enclave, _, _, _, _ := m.SelectServingByWork(work, []string{"a", "b", "c"}, true, nil, nil, m.Overload)
+		if enclave.host != tc.want {
+			t.Errorf("%s: b holds %d requests and the least prompt work: placed on %s, want %s", tc.name, tc.inflight, enclave.host, tc.want)
+		}
+		enclave.ReleaseDispatch()
+	}
+
+	// The replica that selection chose keeps the request, over the cap or
+	// not, while none that the cap accepts is better.
+	b.inflight.Store(3)
+	reports(a, 50_000, 0)
+	reports(b, 0, 0)
+	reports(c, 20_000, 0)
+	work := em.PromptWork(workTestModel, unkeyed(1000), nil, workTestSettings)
+	if got := work.place(b, []*Enclave{a, b, c}, nil, loadCap, time.Now()); got != b {
+		t.Errorf("a request left the replica chosen for it, which had the least prompt work, for %s", got.host)
 	}
 }
 

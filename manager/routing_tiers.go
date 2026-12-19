@@ -166,7 +166,7 @@ func (m *Model) selectServingLocked(work *PromptWork, order []string, claimProbe
 			}
 			enclave := m.pickTierLocked(order, candidates)
 			if work != nil {
-				enclave = work.place(enclave, candidates, order, time.Now())
+				enclave = work.place(enclave, candidates, order, m.loadCapLocked(), time.Now())
 			}
 			if routingTier(tier) == tierOverloaded {
 				return enclave, nil, true, policy.RetryAfter(), waiting[enclave]
