@@ -76,8 +76,9 @@ and in `enforced` mode alike:
   (`split_threshold_rpm`). It grows at once and shrinks only when the rate has
   asked for fewer replicas for 10 minutes, to the largest size asked for in
   that time, so that a rate near a threshold does not move conversations to
-  the extra replica and back. Ten minutes without any request leave it as it
-  is.
+  the extra replica and back. When no request at all came during those 10
+  minutes, the set keeps its size for 10 more, for as long as the router
+  remembers the key (four retention windows after its last request).
 - The conversation key hashes `prompt_cache_key` and the first user message
   (its first 16 KiB and its length), each when present. A changed first
   message invalidates what is cached after the shared prefix anyway, so
