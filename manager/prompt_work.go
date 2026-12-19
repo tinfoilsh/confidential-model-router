@@ -489,10 +489,11 @@ func (w *PromptWork) release() {
 	}
 }
 
-// Forwarded records that the request is sent to the replica that selection
-// chose for it, and counts how it was decided. A request that prompt work
-// did not place is not counted: one that is a replica's recovery probe, or
-// that goes to a replica as the last resort.
+// Forwarded records that the request is sent to its replica: the one that
+// prompt work placed it on for a model that enforces the placement, the one
+// that selection chose for any other. It counts how that was decided. A
+// request that prompt work did not place is not counted: one that is a
+// replica's recovery probe, or that goes to a replica as the last resort.
 func (w *PromptWork) Forwarded() {
 	if w == nil || w.enclave == nil {
 		return
