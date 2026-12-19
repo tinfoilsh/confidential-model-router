@@ -282,6 +282,22 @@ func TestTieredSelectionHealthAndAffinityCap(t *testing.T) {
 	}
 }
 
+// TestConversationKeysCapSelectionWithoutANamedCap pins the cap a model that
+// keys by conversation has at selection when it names none.
+func TestConversationKeysCapSelectionWithoutANamedCap(t *testing.T) {
+	m := newTieredTestModel()
+	primary, spill, policy := m.ReservationPools(Caller{OrgID: reservationOverloadOrg})
+	m.CacheRoute = &config.CacheRouteConfig{KeyByConversation: true}
+	for inflight, want := range map[int64]string{2: "warm", 3: "sibling"} {
+		m.Enclaves["warm"].inflight.Store(inflight)
+		selected, _, _, _, _ := m.SelectServing([]string{"warm", "sibling"}, true, primary, spill, policy)
+		if selected.host != want {
+			t.Fatalf("with %d requests in flight on the preferred replica, selected %s, want %s", inflight, selected.host, want)
+		}
+		selected.ReleaseDispatch()
+	}
+}
+
 func TestConcurrentSelectionsReserveLocalLoad(t *testing.T) {
 	const requests = 64
 	m := newTieredTestModel()

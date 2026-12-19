@@ -338,6 +338,35 @@ func TestNoSharedPrefixSpreadsConversationsOverThePool(t *testing.T) {
 	}
 }
 
+// TestConversationKeyUnderLoad puts one conversation's replica deeper and
+// deeper in flight, with a cap the model names and without one.
+func TestConversationKeyUnderLoad(t *testing.T) {
+	s, _, _ := newTestShadow(t)
+	four, none := 4, -1
+	for _, tt := range []struct {
+		name         string
+		cap          *int
+		stays, moves int
+	}{
+		{"no cap named", nil, 2, 3},
+		{"a cap of four", &four, 4, 5},
+		{"cap disabled", &none, 50, -1},
+	} {
+		cfg := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: true, MaxInflightDelta: tt.cap})
+		req := ExtractRequest(harnessBody("sys", "conversation"), "/v1/chat/completions", testSalt, cfg)
+		home := s.Decide("load-"+t.Name(), req, loadedBy(nil), cfg).Order[0]
+		if d := s.Decide("load-"+t.Name(), req, loadedBy(map[string]int{home: tt.stays}), cfg); d.Order[0] != home {
+			t.Errorf("%s: %d requests deeper than the least loaded replica, the conversation must stay: %v", tt.name, tt.stays, d.Order)
+		}
+		if tt.moves < 0 {
+			continue
+		}
+		if d := s.Decide("load-"+t.Name(), req, loadedBy(map[string]int{home: tt.moves}), cfg); d.Order[0] == home {
+			t.Errorf("%s: %d requests deeper than the least loaded replica, the conversation must move: %v", tt.name, tt.moves, d.Order)
+		}
+	}
+}
+
 func TestSettingsFromKeyByConversation(t *testing.T) {
 	if SettingsFrom(nil).KeyByConversation || SettingsFrom(&config.CacheRouteConfig{Mode: "enforced"}).KeyByConversation {
 		t.Fatal("a model must keep its one key unless it says otherwise")

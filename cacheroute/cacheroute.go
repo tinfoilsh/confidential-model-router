@@ -135,9 +135,7 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	if c.SplitThresholdRPM > 0 {
 		s.SplitThresholdRPM = c.SplitThresholdRPM
 	}
-	if c.MaxInflightDelta != nil && *c.MaxInflightDelta >= 0 {
-		s.MaxInflightDelta = *c.MaxInflightDelta
-	}
+	s.MaxInflightDelta = c.InflightDelta()
 	// A conversation's replica follows from its key, so no move is kept.
 	s.StayAfterMove = c.StayAfterMove && !c.KeyByConversation
 	s.KeyByConversation = c.KeyByConversation
