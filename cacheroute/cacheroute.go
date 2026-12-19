@@ -341,9 +341,11 @@ func (req *Request) PromptTokens() int {
 	return min(req.PromptBytes/promptBytesPerToken, maxPromptTokens)
 }
 
-// laterTurn reports whether the request continues a conversation: its history
-// holds an item that is not a message of the caller, or it continues a stored
-// response.
+// laterTurn reports whether the request continues a conversation. It stands
+// for "the replica the keys point to already holds this prompt's prefix",
+// which this router reads from the body: the history holds a message, a tool
+// call or reasoning of the model, or the request continues a stored
+// response. A caller that cannot read bodies needs its own form of the test.
 func laterTurn(body map[string]any, path string) bool {
 	history := body["messages"]
 	if path == "/v1/responses" {
@@ -354,9 +356,8 @@ func laterTurn(body map[string]any, path string) bool {
 	}
 	items, _ := history.([]any)
 	return slices.ContainsFunc(items, func(item any) bool {
-		message, ok := item.(map[string]any)
-		role, _ := message["role"].(string)
-		return ok && role != "system" && role != "developer" && role != "user"
+		message, _ := item.(map[string]any)
+		return message["role"] == "assistant" || message["type"] == "function_call" || message["type"] == "reasoning"
 	})
 }
 

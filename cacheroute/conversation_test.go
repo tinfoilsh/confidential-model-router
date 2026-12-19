@@ -362,10 +362,11 @@ func TestLaterTurn(t *testing.T) {
 	}{
 		{"chat first turn", "/v1/chat/completions", map[string]any{"messages": []any{map[string]any{"role": "system", "content": "sys"}, user}}, false},
 		{"chat with a model message", "/v1/chat/completions", map[string]any{"messages": []any{user, map[string]any{"role": "assistant", "content": "answer"}, user}}, true},
-		{"chat with a tool result", "/v1/chat/completions", map[string]any{"messages": []any{user, map[string]any{"role": "tool", "content": "result"}}}, true},
 		{"responses text input", "/v1/responses", map[string]any{"input": "hello"}, false},
 		{"responses first turn", "/v1/responses", map[string]any{"input": []any{map[string]any{"role": "developer", "content": "sys"}, user}}, false},
 		{"responses with a tool call", "/v1/responses", map[string]any{"input": []any{user, map[string]any{"type": "function_call", "name": "f"}}}, true},
+		{"responses with reasoning", "/v1/responses", map[string]any{"input": []any{user, map[string]any{"type": "reasoning", "summary": []any{}}}}, true},
+		{"responses with an item of no known kind", "/v1/responses", map[string]any{"input": []any{user, map[string]any{"type": "input_image", "image_url": "u"}, "text"}}, false},
 		{"responses continuing a stored response", "/v1/responses", map[string]any{"input": []any{user}, "previous_response_id": "resp_1"}, true},
 		{"completions", "/v1/completions", map[string]any{"prompt": "hello"}, false},
 	} {
