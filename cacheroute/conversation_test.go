@@ -3,8 +3,10 @@ package cacheroute
 import (
 	"encoding/hex"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tinfoilsh/confidential-model-router/cachesalt"
 	"github.com/tinfoilsh/confidential-model-router/config"
@@ -364,6 +366,73 @@ func TestConversationKeyUnderLoad(t *testing.T) {
 		if d := s.Decide("load-"+t.Name(), req, loadedBy(map[string]int{home: tt.moves}), cfg); d.Order[0] == home {
 			t.Errorf("%s: %d requests deeper than the least loaded replica, the conversation must move: %v", tt.name, tt.moves, d.Order)
 		}
+	}
+}
+
+// TestSetHoldsItsSizeWhileItsRateDips moves a set's rate back and forth
+// across the split threshold, then leaves it low.
+func TestSetHoldsItsSizeWhileItsRateDips(t *testing.T) {
+	// A minute's rate over the split threshold, and one request more that
+	// lands in the set of two.
+	const burst = DefaultSplitThresholdRPM + 2
+	s, clock, _ := newTestShadow(t)
+	model := "conversation-" + t.Name()
+	cfg := byConversation()
+	turn := func(conversation string) *Request {
+		return ExtractRequest(harnessBody("sys", conversation), "/v1/chat/completions", testSalt, cfg)
+	}
+	pool := Pool{Size: 4, Candidates: hosts("a", "b", "c", "d")}
+	land := func(requests int) {
+		for range requests {
+			s.ObserveLanding(model, turn("0"), s.Decide(model, turn("0"), pool, cfg), "a", cfg)
+		}
+	}
+	// placement is the set's size and the replica of each of eight conversations.
+	placement := func() string {
+		out := ""
+		for _, conversation := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
+			d := s.Decide(model, turn(conversation), pool, cfg)
+			out += strconv.Itoa(d.r) + d.Order[0] + " "
+		}
+		return out
+	}
+
+	land(burst)
+	grown := placement()
+	if !strings.HasPrefix(grown, "2") {
+		t.Fatalf("a rate over the split threshold must grow the set to two at once: %s", grown)
+	}
+	if d := s.Decide(model, turn("1"), Pool{Size: 4, Candidates: hosts("a")}, cfg); d == nil || d.r != 1 {
+		t.Fatalf("a set must not hold more replicas than the pool has left: %+v", d)
+	}
+	oneKey := defaultSettings()
+	oneKey.Mode = ModeEnforced
+	for range burst {
+		s.ObserveLanding(model, keyedRequest(t, "one key", 100), s.Decide(model, keyedRequest(t, "one key", 100), pool, oneKey), "a", oneKey)
+	}
+	for range 3 {
+		clock.advance(90 * time.Second)
+		if d := s.Decide(model, keyedRequest(t, "one key", 100), pool, oneKey); d.r != 1 {
+			t.Fatalf("a model with one key must shrink a key's set with its rate, at once: %d replicas", d.r)
+		}
+		if got := placement(); got != grown {
+			t.Fatalf("a rate that dips under the threshold must keep the set and every conversation's replica: %s, want %s", got, grown)
+		}
+		land(burst)
+		if got := placement(); got != grown {
+			t.Fatalf("a rate back over the threshold must keep the set and every conversation's replica: %s, want %s", got, grown)
+		}
+	}
+	for low := time.Minute; low < setShrinkHold; low += time.Minute {
+		clock.advance(time.Minute)
+		land(1)
+	}
+	if got := placement(); got != grown {
+		t.Fatalf("the set must hold its size until its rate has been low for %s: %s, want %s", setShrinkHold, got, grown)
+	}
+	clock.advance(time.Minute)
+	if got := placement(); !strings.HasPrefix(got, "1") {
+		t.Fatalf("a rate low for %s must shrink the set to one: %s", setShrinkHold, got)
 	}
 }
 
