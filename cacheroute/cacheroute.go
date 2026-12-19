@@ -233,7 +233,7 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 	tools, system, user := promptFields(body, path)
 	req.PromptBytes = promptLen(body, path, tools)
 	if s.MaxPendingTokens > 0 {
-		req.promptTokens = min((req.PromptBytes-mediaLen(promptHistory(body, path)))/promptBytesPerToken, maxPromptTokens)
+		req.promptTokens = min((req.PromptBytes+textDelta(promptHistory(body, path)))/promptBytesPerToken, maxPromptTokens)
 	}
 
 	switch {
@@ -373,19 +373,31 @@ func promptHistory(body map[string]any, path string) []any {
 	return items
 }
 
-// mediaLen sums what promptLen counts of the content parts that carry no
-// text: images, audio and files, whose bytes are not the tokens an engine
-// computes.
-func mediaLen(history []any) int {
+// textDelta is what the text of the history adds to what promptLen counts:
+// the output of tool items, which have no content, less the content parts
+// that carry no text (images, audio, files), whose bytes are not the tokens
+// an engine computes.
+func textDelta(history []any) int {
 	n := 0
 	for _, item := range history {
 		message, _ := item.(map[string]any)
-		parts, _ := message["content"].([]any)
-		for _, part := range parts {
-			if p, ok := part.(map[string]any); ok {
-				n += valueLen(p) - valueLen(p["text"])
-			}
-		}
+		n += textLen(message["output"]) + textLen(message["content"]) - valueLen(message["content"])
+	}
+	return n
+}
+
+// textLen sums the text of a message content or of a tool output: the string
+// itself, or the text members of its parts.
+func textLen(v any) int {
+	parts, ok := v.([]any)
+	if !ok {
+		text, _ := v.(string)
+		return len(text)
+	}
+	n := 0
+	for _, part := range parts {
+		p, _ := part.(map[string]any)
+		n += valueLen(p["text"])
 	}
 	return n
 }

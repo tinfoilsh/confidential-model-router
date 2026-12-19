@@ -587,6 +587,10 @@ func TestPromptTokensCountText(t *testing.T) {
 		{"text and a 4 MiB image", "/v1/chat/completions", map[string]any{"messages": user(text("text", 8000), map[string]any{"type": "image_url", "image_url": map[string]any{"url": image}})}, 2000},
 		{"response input with an image", "/v1/responses", map[string]any{"input": user(text("input_text", 8000), map[string]any{"type": "input_image", "image_url": image})}, 2000},
 		{"text beyond the largest context", "/v1/chat/completions", map[string]any{"messages": user(text("text", 8*maxPromptTokens))}, maxPromptTokens},
+		{"response input with a tool output", "/v1/responses", map[string]any{"input": append(user(text("input_text", 8000)),
+			map[string]any{"type": "function_call_output", "call_id": "c", "output": strings.Repeat("o", 8000)})}, 4000},
+		{"response input with a tool output in parts", "/v1/responses", map[string]any{"input": append(user(text("input_text", 8000)),
+			map[string]any{"type": "function_call_output", "call_id": "c", "output": []any{text("input_text", 4000), map[string]any{"type": "input_image", "image_url": image}}})}, 3000},
 	} {
 		if got := ExtractRequest(tt.body, tt.path, testSalt, cfg).PromptTokens(); got != tt.want {
 			t.Errorf("%s: the prompt counts for %d tokens, want %d", tt.name, got, tt.want)
