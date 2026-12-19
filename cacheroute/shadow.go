@@ -301,6 +301,9 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 	if res.demoted {
 		LoadDemotionsTotal.WithLabelValues(model).Inc()
 	}
+	if req.boundMoved {
+		PromptBoundMovesTotal.WithLabelValues(model).Inc()
+	}
 
 	// A breaker probe serves from outside the ranked membership (health
 	// beats cache), so the dispatch was not a random draw from the

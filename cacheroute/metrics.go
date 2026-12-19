@@ -86,6 +86,19 @@ var (
 		[]string{"model"},
 	)
 
+	// PromptBoundMovesTotal counts keyed requests whose replica is not the
+	// one the in-flight cap alone would have given them, because a replica
+	// was over their bound of pending prompt tokens
+	// (max_pending_prompt_tokens). Recorded at landing, for enforced
+	// decisions and shadow simulations alike, as LoadDemotionsTotal is.
+	PromptBoundMovesTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "router_cache_route_prompt_bound_moves_total",
+			Help: "Keyed requests routed to another replica than the in-flight cap alone would have chosen, because of the bound on pending prompt tokens",
+		},
+		[]string{"model"},
+	)
+
 	// RepeatIntervalSeconds measures time between sightings of a key.
 	// Buckets straddle every plausible retention window.
 	RepeatIntervalSeconds = promauto.NewHistogramVec(

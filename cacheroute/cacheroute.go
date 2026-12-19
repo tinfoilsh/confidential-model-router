@@ -209,6 +209,9 @@ type Request struct {
 	// caps by prompt work: its text, at promptBytesPerToken, and at most
 	// maxPromptTokens.
 	promptTokens int
+	// boundMoved is set by pick when the bound gave the request another
+	// replica than the in-flight cap alone would have.
+	boundMoved bool
 
 	elapsed time.Duration // extraction cost, folded into ComputeSeconds
 }

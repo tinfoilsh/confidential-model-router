@@ -626,12 +626,30 @@ func TestPromptWorkCap(t *testing.T) {
 		t.Fatalf("a request that names no conversation has the in-flight cap alone, and its key's order %v: %v", plainOrder, d.Order)
 	}
 
+	// The moves the bound causes are counted at landing, and only where the
+	// in-flight cap alone would have chosen another replica.
+	byBound := counterDelta(t, PromptBoundMovesTotal, model)
+	land := func(pool Pool) {
+		d := s.Decide(model, first, pool, cfg)
+		s.ObserveLanding(model, first, d, d.Order[0], cfg)
+	}
+	s.Decide(model, first, pendingBy(map[string]int{home: margin + 1}), cfg)
+	land(pendingBy(nil))
+	land(at(9, true, nil))
+	if byBound() != 0 {
+		t.Fatalf("%v moves counted for the bound: one decision without a landing, one request on its first replica, one moved by the in-flight cap", byBound())
+	}
+	land(pendingBy(map[string]int{home: margin + 1}))
+	if byBound() != 1 {
+		t.Fatalf("%v moves counted for a request the bound moved off its first replica, want 1", byBound())
+	}
+
 	shadow := cfg
 	shadow.Mode = ModeShadow
 	moved := counterDelta(t, LoadDemotionsTotal, model)
 	s.Observe(model, first, pendingBy(map[string]int{home: margin + 1}), last, shadow)
-	if moved() != 1 {
-		t.Fatal("the shadow simulation must count the move the prompt-work cap would make")
+	if moved() != 1 || byBound() != 2 {
+		t.Fatalf("the shadow simulation must count the move the prompt-work cap would make: %v demotions, %v moves by the bound", moved(), byBound())
 	}
 }
 

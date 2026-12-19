@@ -159,6 +159,7 @@ func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted
 			}
 		}
 	}
+	req.boundMoved = i != slices.IndexFunc(ranked, func(c Candidate) bool { return c.InFlight <= limit })
 	return ranked[i].Host, i >= r
 }
 
