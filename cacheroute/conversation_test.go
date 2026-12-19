@@ -480,6 +480,46 @@ func TestSetHoldsItsSizeWhileItsRateDips(t *testing.T) {
 	}
 }
 
+// TestSetShrinksToTheLargestSizeAskedFor lets a set of three run out of its
+// hold while its rate asks for two replicas, then for one.
+func TestSetShrinksToTheLargestSizeAskedFor(t *testing.T) {
+	s, clock, _ := newTestShadow(t)
+	model := "conversation-" + t.Name()
+	cfg := byConversation()
+	req := ExtractRequest(harnessBody("sys", "0"), "/v1/chat/completions", testSalt, cfg)
+	pool := Pool{Size: 4, Candidates: hosts("a", "b", "c", "d")}
+	land := func(requests int) {
+		for range requests {
+			s.ObserveLanding(model, req, s.Decide(model, req, pool, cfg), "a", cfg)
+		}
+	}
+	check := func(want int, when string) {
+		t.Helper()
+		if got := s.Decide(model, req, pool, cfg).r; got != want {
+			t.Fatalf("%s: a set of %d, want %d", when, got, want)
+		}
+	}
+
+	land(2*DefaultSplitThresholdRPM + 1)
+	check(3, "at a rate over twice the split threshold")
+	clock.advance(2 * time.Minute)
+	land(DefaultSplitThresholdRPM + 1)
+	clock.advance(setShrinkHold - 3*time.Minute)
+	land(1)
+	check(3, "a minute before the end of the hold, the rate having asked for two then for one")
+	clock.advance(time.Minute)
+	check(2, "at the end of the hold, the largest size asked for during it")
+	land(1)
+	check(2, "after the next request")
+	for held := time.Minute; held < setShrinkHold; held += time.Minute {
+		clock.advance(time.Minute)
+		land(1)
+	}
+	check(2, "a minute before the end of the next hold")
+	clock.advance(time.Minute)
+	check(1, "at the end of the next hold, the rate having asked for one alone")
+}
+
 func TestSettingsFromKeyByConversation(t *testing.T) {
 	if SettingsFrom(nil).KeyByConversation || SettingsFrom(&config.CacheRouteConfig{Mode: "enforced"}).KeyByConversation {
 		t.Fatal("a model must keep its one key unless it says otherwise")
