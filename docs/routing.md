@@ -60,3 +60,46 @@ all-breakers-open fallback retain their load-guard bypass.
 metrics, which carry only the host, can be split from public traffic.
 Backend overload gauges describe the host's own policy, not every caller's tier.
 Policies reload without a restart.
+
+## Placement by prompt work
+
+`cache_route.place_by_prompt_work: true` makes an `enforced` pool place
+requests by the prompt tokens that its replicas have still to compute, so
+that a large uncached prompt goes where the least prompt work waits and a
+light request does not wait behind one. It is off by default, and older
+routers ignore it.
+
+```yaml
+cache_route:
+  mode: enforced
+  place_by_prompt_work: true
+```
+
+Tier and pool selection do not change. Among the replicas of the tier and
+pool selected for a request, the request keeps the replica it would have
+without the setting unless another scores lower by more than 8,192 tokens.
+A replica's score is the sum of:
+
+- its pending prompt tokens: the engine's
+  `vllm:remaining_uncached_prefill_tokens` series at the last poll, plus the
+  router's estimates for the requests it forwarded to the replica since;
+- what the request has to compute there: its whole prompt, estimated at four
+  bytes of text a token, or only what the prompt grew by on the replica that
+  served the request it continues. A later turn of a conversation that this
+  router has no record of is taken to be cached on its key's first replica;
+- for a request with at least 100,000 tokens to compute on every replica,
+  50,000 tokens for each request that the replica runs or queues.
+
+The router polls the replicas of such a pool whether or not it has an
+overload policy. A replica has no figure when its engine does not export the
+series or its last sample is older than 3 seconds. While that is true of a
+replica that a request could go to, the request is placed as without the
+setting.
+
+`router_prompt_work_placements_total{size,outcome}` counts the requests of
+such a pool: `kept` and `moved` for those that were scored, `stale` and
+`unreported` for those that were not. `router_backend_pending_prompt_tokens`
+is each replica's figure and `router_backend_prompt_work_reported` whether it
+has one. The router remembers the prompts of its latest 65,536 forwarded
+requests, hashed, to tell what a request continues; each router instance
+knows its own requests only.
