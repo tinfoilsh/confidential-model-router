@@ -314,9 +314,9 @@ type PromptWork struct {
 	// compute on every replica that it may go to.
 	heavy bool
 	// enclave is the replica that the request is sent to and outcome how
-	// that was decided. charged is set while the request counts as prompt
-	// work of enclave, and learns when its usage tells the shared prefix of
-	// its key.
+	// that was decided, "" for a request that prompt work did not place.
+	// charged is set while the request counts as prompt work of enclave,
+	// and learns when its usage tells the shared prefix of its key.
 	enclave *Enclave
 	outcome string
 	charged bool
@@ -331,11 +331,10 @@ func (em *EnclaveManager) PromptWork(model string, req *cacheroute.Request, d *c
 		return nil
 	}
 	w := &PromptWork{
-		memory:  em.prompts,
-		model:   model,
-		req:     req,
-		tokens:  min(max(float64(req.PromptTokens), leastPromptWork), mostPromptTokens),
-		outcome: promptWorkKept,
+		memory: em.prompts,
+		model:  model,
+		req:    req,
+		tokens: min(max(float64(req.PromptTokens), leastPromptWork), mostPromptTokens),
 	}
 	if req.Outcome != cacheroute.OutcomeKeyed {
 		return w
@@ -480,12 +479,17 @@ func (w *PromptWork) release() {
 }
 
 // Forwarded records that the request is sent to the replica that selection
-// chose for it, and counts how it was decided.
+// chose for it, and counts how it was decided. A request that prompt work
+// did not place is not counted: one that is a replica's recovery probe, or
+// that goes to a replica as the last resort.
 func (w *PromptWork) Forwarded() {
 	if w == nil || w.enclave == nil {
 		return
 	}
 	w.remember(w.enclave.host)
+	if w.outcome == "" {
+		return
+	}
 	size := promptWorkLight
 	if w.heavy {
 		size = promptWorkHeavy

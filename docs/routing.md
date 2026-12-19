@@ -121,7 +121,9 @@ setting, `would_move` for those placed on another, `stale` and `unreported`
 for those that were not scored. Each request is scored against the load that
 the replicas have with no request moved, so the counts do not tell how the
 load would settle if requests followed their placement. What the router
-counts and remembers of a request is of the replica that served it.
+counts and remembers of a request is of the replica that served it. A
+request that goes to a replica as its recovery probe, or as the last resort
+while every breaker is open, is not placed and not counted.
 `router_backend_pending_prompt_tokens{model,enclave}` is each replica's
 figure and `router_backend_prompt_work_reported{model,enclave}` whether it
 has one.
