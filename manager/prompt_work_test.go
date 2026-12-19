@@ -1005,3 +1005,35 @@ func TestPromptWorkPlacesARequestInsideTheTierAndPoolSelectedForIt(t *testing.T)
 		t.Errorf("with the lighter replica at its running limit: placed on %s, want warm", got)
 	}
 }
+
+func TestAConversationLeavesTheReplicaItsKeyStaysOnOnlyForMuchLessPromptWork(t *testing.T) {
+	k, home, stayed, later := newStayedConversation(t, "enforce")
+	kept, moved := placements("light", "kept"), placements("light", "moved")
+	if next := k.work(later(1)); next.own(stayed) != 308 || next.own(home) != 21_316 {
+		t.Fatalf("the next turn has %v on the replica that its key stays on and %v on its key's home to compute, want 308 and 21316", next.own(stayed), next.own(home))
+	}
+	// With 15,000 tokens pending where its key stays, the turn stays: its
+	// key's home has all of its prompt to compute, 6,008 tokens more. A turn
+	// that the router has no record of is taken to be where its key stays,
+	// and stays too.
+	for _, lost := range []bool{false, true} {
+		if lost {
+			k.em.prompts = newPromptMemory(promptsKept)
+		}
+		if got := k.routed(later(1), map[string]float64{stayed: 15_000}); got != stayed {
+			t.Errorf("record lost %t: a turn went to %s and not to %s, where its key stays", lost, got, stayed)
+		}
+	}
+	if kept, moved = placements("light", "kept")-kept, placements("light", "moved")-moved; kept != 2 || moved != 0 {
+		t.Errorf("two turns that stayed: %v counted as kept and %v as moved", kept, moved)
+	}
+	// With 500,000 tokens pending there, the next turn leaves for its key's
+	// home.
+	moved = placements("light", "moved")
+	if got := k.routed(later(2), map[string]float64{stayed: 500_000}); got != home {
+		t.Errorf("a turn went to %s with 500,000 tokens pending there, not to its key's home %s", got, home)
+	}
+	if got := placements("light", "moved") - moved; got != 1 {
+		t.Errorf("a turn that left the replica its key stays on was counted %v times as moved", got)
+	}
+}
