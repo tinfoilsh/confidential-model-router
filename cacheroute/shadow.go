@@ -153,7 +153,8 @@ type Decision struct {
 	// warm set is over the cap — the least-loaded candidate overall. Then
 	// the rest of the ranking, within-cap hosts before over-cap ones, so
 	// an unacceptable pick spills to the next-warmest host that the cap
-	// still allows.
+	// still allows. For a model that keys by conversation, the pick and the
+	// ranking are those of Request.pick.
 	Order []string
 
 	pool    Pool
@@ -189,7 +190,7 @@ func (s *Shadow) Decide(model string, req *Request, pool Pool, cfg Settings) (d 
 	// this decision routes can still be rejected before dispatch, and a
 	// demotion count without a landing would diverge from every other
 	// cache-route series exactly during the overload windows it is read in.
-	pick, demoted := cappedPick(ranked, r, cfg.MaxInflightDelta)
+	pick, demoted := req.pick(ranked, r, cfg.MaxInflightDelta)
 	// Over-cap hosts sink below every within-cap one so overload spill from
 	// the pick falls through to the key's next warm *eligible* copy instead
 	// of re-concentrating on an already-deep replica.
@@ -270,7 +271,7 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 		return
 	}
 
-	res := s.observeKeyed(model, req.Key, pool.Candidates, actualHost, d, cfg)
+	res := s.observeKeyed(model, req, pool.Candidates, actualHost, d, cfg)
 
 	RequestsTotal.WithLabelValues(model, string(OutcomeKeyed)).Inc()
 	ReuseTotal.WithLabelValues(model, res.reuse).Inc()
@@ -350,12 +351,12 @@ type keyedResult struct {
 // keyed request under a single lock acquisition. When d is non-nil the
 // dispatch was routed by that decision, so its home and replication factor
 // are recorded instead of re-deriving them.
-func (s *Shadow) observeKeyed(model string, key Key, candidates []Candidate, actualHost string, d *Decision, cfg Settings) keyedResult {
+func (s *Shadow) observeKeyed(model string, req *Request, candidates []Candidate, actualHost string, d *Decision, cfg Settings) keyedResult {
 	now := s.now()
 	// Scope the table key by model: the routing key contains no model id,
 	// so the same salted prompt sent to two models collides — but warmth
 	// is per-model replicas.
-	tableKey := model + "\x00" + string(key[:])
+	tableKey := model + "\x00" + string(req.Key[:])
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -399,14 +400,14 @@ func (s *Shadow) observeKeyed(model string, key Key, candidates []Candidate, act
 		home, res.r = d.home, d.r
 		res.demoted = d.demoted
 	} else {
-		ranked := rank(key, candidates)
+		ranked := rank(req.Key, candidates)
 		home = ranked[0].Host
 		ranked = led(ranked, e.movedTo(now, cfg))
 		res.r = replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(ranked))
 		// The cap applies to the shadow pick too, so the simulated
 		// placement distribution (PicksTotal) shows what enforcement
 		// would actually do under the same settings.
-		res.pick, res.demoted = cappedPick(ranked, res.r, cfg.MaxInflightDelta)
+		res.pick, res.demoted = req.pick(ranked, res.r, cfg.MaxInflightDelta)
 		routed = res.pick
 	}
 	switch {

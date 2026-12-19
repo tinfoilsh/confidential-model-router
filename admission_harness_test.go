@@ -220,6 +220,76 @@ func TestAdmissionHarnessConfiguredCacheRoute(t *testing.T) {
 	}
 }
 
+// TestAdmissionHarnessKeysByConversation sends the turns of several
+// conversations of one harness, whose tool definitions fill the prefix
+// window, to an enforced model whose set has grown to its three replicas.
+func TestAdmissionHarnessKeysByConversation(t *testing.T) {
+	previous := *cacheSaltEnabled
+	*cacheSaltEnabled = true
+	t.Cleanup(func() { *cacheSaltEnabled = previous })
+	cfg := fmt.Sprintf("models:\n  %s:\n    repo: org/test\n    enclaves: [replica-a, replica-b, replica-c]\n    cache_route: {mode: enforced, min_prompt_bytes: 1, split_threshold_rpm: 1, key_by_conversation: true}\n", admissionTestModel)
+	var mu sync.Mutex
+	replicas := map[string]map[string]bool{}
+	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) == 0 {
+			http.Error(w, "unexpected body", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		conversation := body.Messages[0].Content
+		if replicas[conversation] == nil {
+			replicas[conversation] = map[string]bool{}
+		}
+		replicas[conversation][r.Host] = true
+		io.WriteString(w, `{}`)
+	})
+	em, handler := newAdmissionHarnessWithConfig(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"rate_limit":{"decision":"allowed","retry_after_seconds":0}}`)
+	}), backend, "", false, []byte(cfg))
+	addAdmissionBackend(t, em, admissionTestModel, backend)
+	addAdmissionBackend(t, em, admissionTestModel, backend)
+
+	tools := fmt.Sprintf(`[{"type":"function","function":{"name":"f","description":%q}}]`, strings.Repeat("d", 2048))
+	send := func(conversation string, turns int) {
+		t.Helper()
+		messages := fmt.Sprintf(`{"role":"user","content":%q}`, conversation) + strings.Repeat(`,{"role":"assistant","content":"answer"},{"role":"user","content":"more"}`, turns)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, admissionRequest("/v1/chat/completions", fmt.Sprintf(`{"model":"gpt-oss-120b","tools":%s,"messages":[%s]}`, tools, messages), "tk_test"))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("conversation %s: HTTP %d: %s", conversation, rec.Code, rec.Body.String())
+		}
+	}
+	const growing = "the set grows"
+	for turns := range 3 {
+		send(growing, turns)
+	}
+	const conversations = 16
+	for i := range conversations {
+		for turns := range 3 {
+			send(fmt.Sprintf("conversation %d", i), turns)
+		}
+	}
+	handler.client.refreshes.Wait()
+
+	delete(replicas, growing)
+	used := map[string]bool{}
+	for conversation, hosts := range replicas {
+		if len(hosts) != 1 {
+			t.Errorf("%s was served by %d replicas, want one for all its turns", conversation, len(hosts))
+		}
+		for host := range hosts {
+			used[host] = true
+		}
+	}
+	if len(replicas) != conversations || len(used) < 2 {
+		t.Fatalf("%d conversations served by %d replicas, want %d conversations spread over the set", len(replicas), len(used), conversations)
+	}
+}
+
 func TestAdmissionHandlerUnknownModel(t *testing.T) {
 	const unknownModel = "unknown-model"
 	var admissions, backends atomic.Int64

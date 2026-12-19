@@ -2,6 +2,7 @@ package cacheroute
 
 import (
 	"encoding/hex"
+	"slices"
 	"strings"
 	"testing"
 
@@ -171,6 +172,108 @@ func TestDeriveKeysPinned(t *testing.T) {
 		if set, conversation := hex.EncodeToString(got.Key[:]), hex.EncodeToString(got.conversation[:]); set != tt.golden || conversation != tt.goldenConversation {
 			t.Fatalf("%s: keys = %s, %s, want golden %s, %s", tt.name, set, conversation, tt.golden, tt.goldenConversation)
 		}
+	}
+}
+
+// conversationOn returns a request whose conversation key ranks host first
+// among set.
+func conversationOn(t *testing.T, host string, set []Candidate) *Request {
+	t.Helper()
+	for i := range 100 {
+		if key := testKey(i); rankedHosts(key, set)[0] == host {
+			return &Request{Outcome: OutcomeKeyed, conversation: &key}
+		}
+	}
+	t.Fatalf("no conversation key ranks %s first", host)
+	return nil
+}
+
+func TestPickByConversation(t *testing.T) {
+	req := conversationOn(t, "c", hosts("a", "b", "c"))
+	inSet := rankedHosts(*req.conversation, hosts("a", "b", "c"))
+	second := inSet[1]
+	// The set is the first three replicas of the set key's order a to e.
+	pick := func(delta int, load map[string]int) (string, bool) {
+		return req.pick(loaded("a", load["a"], "b", load["b"], "c", load["c"], "d", load["d"], "e", load["e"]), len(inSet), delta)
+	}
+
+	if host, demoted := pick(4, map[string]int{"c": 4}); host != "c" || demoted {
+		t.Fatalf("a conversation must take the first replica of its order within the cap, not the least loaded: got %s demoted=%v", host, demoted)
+	}
+	if host, demoted := pick(4, map[string]int{"c": 5, second: 3}); host != second || demoted {
+		t.Fatalf("over the cap, the next replica of the conversation's order in the set must serve: got %s demoted=%v", host, demoted)
+	}
+	if host, demoted := pick(4, map[string]int{"a": 9, "b": 9, "c": 9, "d": 2}); host != "d" || !demoted {
+		t.Fatalf("the whole set over the cap, the next replica of the set key's order within the cap must serve: got %s demoted=%v", host, demoted)
+	}
+	if host, demoted := pick(-1, map[string]int{"c": 50}); host != "c" || demoted {
+		t.Fatalf("a disabled cap must keep the conversation on its first replica: got %s demoted=%v", host, demoted)
+	}
+}
+
+// TestDecideByConversation runs real requests of one harness through an
+// enforced decision and through the shadow simulation, with a set of two.
+func TestDecideByConversation(t *testing.T) {
+	s, _, _ := newTestShadow(t)
+	model := "conversation-" + t.Name()
+	cfg := byConversation()
+	turn := func(conversation string, turns ...string) *Request {
+		return ExtractRequest(harnessBody("sys", conversation, turns...), "/v1/chat/completions", testSalt, cfg)
+	}
+	pool := Pool{Size: 4, Candidates: hosts("a", "b", "c", "d")}
+	setOrder := rankedHosts(turn("0").Key, pool.Candidates)
+
+	if d := s.Decide(model, turn("0"), pool, cfg); d.Order[0] != setOrder[0] {
+		t.Fatalf("a set of one must serve every conversation at its home %s: %v", setOrder[0], d.Order)
+	}
+	// One request a minute over the split threshold: a set of two.
+	for range DefaultSplitThresholdRPM + 1 {
+		s.ObserveLanding(model, turn("0"), s.Decide(model, turn("0"), pool, cfg), setOrder[0], cfg)
+	}
+
+	// The less loaded replica of the set would take every request of a
+	// least-loaded pick.
+	busy := Pool{Size: 4, Candidates: loaded(setOrder[0], 3, setOrder[1], 0, setOrder[2], 0, setOrder[3], 0)}
+	served := map[string]int{}
+	for _, conversation := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"} {
+		d := s.Decide(model, turn(conversation), pool, cfg)
+		if !slices.Contains(setOrder[:2], d.Order[0]) || !slices.Contains(setOrder[:2], d.Order[1]) || !slices.Equal(d.Order[2:], setOrder[2:]) {
+			t.Fatalf("the order must be the set %v, then the rest of the set key's order %v: %v", setOrder[:2], setOrder[2:], d.Order)
+		}
+		if later := s.Decide(model, turn(conversation, "follow-up"), busy, cfg); later.Order[0] != d.Order[0] {
+			t.Fatalf("a later turn must stay on its conversation's replica %s within the cap: %v", d.Order[0], later.Order)
+		}
+		simulated := counterDelta(t, PicksTotal, model, d.Order[0], "2")
+		shadow := cfg
+		shadow.Mode = ModeShadow
+		s.Observe(model, turn(conversation, "follow-up"), busy, setOrder[3], shadow)
+		if simulated() != 1 {
+			t.Fatalf("the shadow simulation must pick the conversation's replica %s", d.Order[0])
+		}
+		served[d.Order[0]]++
+	}
+	if len(served) != 2 {
+		t.Fatalf("the conversations must spread over both replicas of their set: %v", served)
+	}
+}
+
+func TestSetStaysWhereTheLoadCapMovedIt(t *testing.T) {
+	s, _, _ := newTestShadow(t)
+	model := "conversation-" + t.Name()
+	cfg := byConversation()
+	cfg.StayAfterMove = true
+	turn := func(conversation string) *Request {
+		return ExtractRequest(harnessBody("sys", conversation), "/v1/chat/completions", testSalt, cfg)
+	}
+	setOrder := rankedHosts(turn("1").Key, hosts("a", "b", "c"))
+
+	moving := s.Decide(model, turn("1"), loadedBy(map[string]int{setOrder[0]: 9, setOrder[2]: 1}), cfg)
+	if moving.Order[0] != setOrder[1] || !moving.demoted {
+		t.Fatalf("the cap must move the request to the next replica of the set key's order %s: %v demoted=%v", setOrder[1], moving.Order, moving.demoted)
+	}
+	s.ObserveLanding(model, turn("1"), moving, moving.Order[0], cfg)
+	if d := s.Decide(model, turn("2"), loadedBy(nil), cfg); d.Order[0] != setOrder[1] {
+		t.Fatalf("the replica the cap moved the set to must serve its other conversations too: %v", d.Order)
 	}
 }
 
