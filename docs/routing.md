@@ -119,16 +119,23 @@ only the caller's messages, have no more pending tokens than the member's
 value. For a later turn the bound is that value plus the request's own
 prompt: a conversation leaves its replica only when the wait there exceeds
 computing its prompt again elsewhere. When every replica within the in-flight
-cap is over the bound, the one of them with the least pending serves.
+cap is over the bound, the one of them with the least pending serves. The
+bound decides the replica a request takes first; where it goes when a tier
+or a retry moves it on follows the in-flight cap alone.
 
 The engine does not count a request it has not queued yet, so the router adds
-to the figure the prompts of its own requests to the replica: from selection
-to the first generated token of a streamed response, or until the request
-ends, and at most 1,048,576 tokens each. A prompt counts by its text, at four
-bytes a token, without images, audio or files. A request the engine already
-counts is counted twice until then. The requests of the tool loop, and a
-request on the replica that retries it after another failed, are in the
-engine's figure alone.
+to the figure the prompts of its own requests to the replica, only for the
+gap in which the engine cannot show them: from selection to the first
+generated token, the end of the request, or the second completed poll of
+that replica, whichever comes first. The first poll after selection may have
+sampled the engine before it queued the request; the second cannot have.
+At the nominal poll interval of one second a prompt is added for about two
+seconds at most, and a request the engine has already queued is counted
+twice for that time. A
+prompt counts at most 1,048,576 tokens, by its text at four bytes a token,
+tool outputs included, without images, audio or files. The requests of the
+tool loop, and a request on the replica that retries it after another
+failed, are in the engine's figure alone.
 
 A replica without a figure from the last 15 seconds is judged by
 `max_inflight_delta` alone: an engine that does not export the gauge, a
