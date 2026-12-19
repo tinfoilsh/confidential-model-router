@@ -307,7 +307,7 @@ func (w *writeSignals) Write(b []byte) (int, error) {
 // to its first generated token, or to its end when it generates none.
 func TestAdmissionHarnessCountsUnstartedPrompts(t *testing.T) {
 	const promptTokens = 1000
-	cfg := fmt.Sprintf("models:\n  %s:\n    repo: org/test\n    enclaves: [replica-a, replica-b]\n    cache_route: {mode: shadow}\n", admissionTestModel)
+	cfg := fmt.Sprintf("models:\n  %s:\n    repo: org/test\n    enclaves: [replica-a, replica-b]\n    cache_route: {mode: shadow, key_by_conversation: true, max_pending_prompt_tokens: 1000}\n", admissionTestModel)
 	arrived, proceed := make(chan struct{}), make(chan struct{})
 	var failing atomic.Bool
 	em, handler := newAdmissionHarnessWithConfig(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

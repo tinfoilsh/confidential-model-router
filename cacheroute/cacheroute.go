@@ -200,6 +200,10 @@ type Request struct {
 	// compute and be within the load cap for this request. Zero when the
 	// in-flight cap alone applies.
 	pendingBound int
+	// promptTokens estimates the prompt in engine tokens for a model that
+	// caps by prompt work: its text, at promptBytesPerToken, and at most
+	// maxPromptTokens.
+	promptTokens int
 
 	elapsed time.Duration // extraction cost, folded into ComputeSeconds
 }
@@ -223,6 +227,9 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 	promptCacheKey, _ := body["prompt_cache_key"].(string)
 	tools, system, user := promptFields(body, path)
 	req.PromptBytes = promptLen(body, path, tools)
+	if s.MaxPendingTokens > 0 {
+		req.promptTokens = min((req.PromptBytes-mediaLen(promptHistory(body, path)))/promptBytesPerToken, maxPromptTokens)
+	}
 
 	switch {
 	case salt == "":
@@ -251,7 +258,7 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 				// The replica the keys point to is taken to hold the prompt,
 				// so the request leaves it only when the wait there exceeds
 				// computing the whole prompt elsewhere.
-				req.pendingBound += req.PromptTokens()
+				req.pendingBound += req.promptTokens
 			}
 		}
 	default:
@@ -340,12 +347,40 @@ func promptFields(body map[string]any, path string) (tools, system, user any) {
 }
 
 // PromptTokens estimates the request's prompt in engine tokens, zero for no
-// request.
+// request and for a model that does not cap by prompt work.
 func (req *Request) PromptTokens() int {
 	if req == nil {
 		return 0
 	}
-	return min(req.PromptBytes/promptBytesPerToken, maxPromptTokens)
+	return req.promptTokens
+}
+
+// promptHistory returns the request's messages, or the input items of a
+// response request.
+func promptHistory(body map[string]any, path string) []any {
+	history := body["messages"]
+	if path == "/v1/responses" {
+		history = body["input"]
+	}
+	items, _ := history.([]any)
+	return items
+}
+
+// mediaLen sums what promptLen counts of the content parts that carry no
+// text: images, audio and files, whose bytes are not the tokens an engine
+// computes.
+func mediaLen(history []any) int {
+	n := 0
+	for _, item := range history {
+		message, _ := item.(map[string]any)
+		parts, _ := message["content"].([]any)
+		for _, part := range parts {
+			if p, ok := part.(map[string]any); ok {
+				n += valueLen(p) - valueLen(p["text"])
+			}
+		}
+	}
+	return n
 }
 
 // laterTurn reports whether the request continues a conversation. It stands
@@ -354,15 +389,10 @@ func (req *Request) PromptTokens() int {
 // call or reasoning of the model, or the request continues a stored
 // response. A caller that cannot read bodies needs its own form of the test.
 func laterTurn(body map[string]any, path string) bool {
-	history := body["messages"]
-	if path == "/v1/responses" {
-		if body["previous_response_id"] != nil {
-			return true
-		}
-		history = body["input"]
+	if path == "/v1/responses" && body["previous_response_id"] != nil {
+		return true
 	}
-	items, _ := history.([]any)
-	return slices.ContainsFunc(items, func(item any) bool {
+	return slices.ContainsFunc(promptHistory(body, path), func(item any) bool {
 		message, _ := item.(map[string]any)
 		return message["role"] == "assistant" || message["type"] == "function_call" || message["type"] == "reasoning"
 	})

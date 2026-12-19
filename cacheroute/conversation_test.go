@@ -469,11 +469,31 @@ func TestLaterTurn(t *testing.T) {
 	}
 }
 
-func TestPromptTokens(t *testing.T) {
-	for bytes, want := range map[int]int{4000: 1000, 8 * maxPromptTokens: maxPromptTokens} {
-		if got := (&Request{PromptBytes: bytes}).PromptTokens(); got != want {
-			t.Errorf("a prompt of %d bytes counts for %d tokens, want %d", bytes, got, want)
+// TestPromptTokensCountText measures prompts the way the prompt-work cap
+// does: by their text, and no further than the largest context.
+func TestPromptTokensCountText(t *testing.T) {
+	cfg := byConversation()
+	cfg.MaxPendingTokens = 1000
+	text := func(kind string, n int) map[string]any {
+		return map[string]any{"type": kind, "text": strings.Repeat("t", n)}
+	}
+	image := "data:image/png;base64," + strings.Repeat("A", 4<<20)
+	user := func(parts ...any) []any { return []any{map[string]any{"role": "user", "content": parts}} }
+	for _, tt := range []struct {
+		name, path string
+		body       map[string]any
+		want       int
+	}{
+		{"text and a 4 MiB image", "/v1/chat/completions", map[string]any{"messages": user(text("text", 8000), map[string]any{"type": "image_url", "image_url": map[string]any{"url": image}})}, 2000},
+		{"response input with an image", "/v1/responses", map[string]any{"input": user(text("input_text", 8000), map[string]any{"type": "input_image", "image_url": image})}, 2000},
+		{"text beyond the largest context", "/v1/chat/completions", map[string]any{"messages": user(text("text", 8*maxPromptTokens))}, maxPromptTokens},
+	} {
+		if got := ExtractRequest(tt.body, tt.path, testSalt, cfg).PromptTokens(); got != tt.want {
+			t.Errorf("%s: the prompt counts for %d tokens, want %d", tt.name, got, tt.want)
 		}
+	}
+	if got := ExtractRequest(map[string]any{"messages": user(text("text", 8000))}, "/v1/chat/completions", testSalt, byConversation()).PromptTokens(); got != 0 {
+		t.Errorf("a model that does not cap by prompt work measures %d tokens, want none", got)
 	}
 	if got := (*Request)(nil).PromptTokens(); got != 0 {
 		t.Errorf("no request counts for %d tokens, want none", got)
