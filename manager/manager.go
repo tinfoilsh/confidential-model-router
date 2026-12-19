@@ -515,8 +515,9 @@ func (e *Enclave) cacheRouteCandidate() cacheroute.Candidate {
 
 // ChargePrompt counts a request's prompt tokens as pending work of the
 // enclave until the returned function is first called: at the request's
-// first generated token, or at its end. The engine's figure does not hold a
-// request it has not queued yet, and it holds a queued one a second time.
+// first generated token, or when it leaves the enclave. The engine's figure
+// does not hold a request it has not queued yet, and it holds a queued one a
+// second time.
 func (e *Enclave) ChargePrompt(tokens int) (started func()) {
 	e.unstartedPromptTokens.Add(int64(tokens))
 	return sync.OnceFunc(func() { e.unstartedPromptTokens.Add(-int64(tokens)) })
