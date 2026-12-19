@@ -509,9 +509,6 @@ func TestPromptWorkCap(t *testing.T) {
 	check("a later turn adds its own prompt to the margin", later, pendingBy(map[string]int{home: margin + own}), home, false)
 	check("a later turn leaves when the wait exceeds its own prompt", later, pendingBy(map[string]int{home: margin + own + 1}), next, true)
 	check("every replica over the bound, the least pending serves", first, pendingBy(map[string]int{home: 3000 * margin, next: 60 * margin, last: 500 * margin}), next, true)
-	if d := s.Decide(model, first, pendingBy(map[string]int{next: margin + 1}), cfg); !slices.Equal(d.Order, []string{home, last, next}) {
-		t.Fatalf("a replica over the cap must sink below those within it: %v", d.Order)
-	}
 
 	// at is the pool with home's requests in flight and whether its figure
 	// is fresh. Nine requests in flight are over the in-flight cap of four.

@@ -147,7 +147,10 @@ func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted
 		return cappedPick(ranked, r, delta)
 	}
 	copy(ranked, rank(*req.conversation, ranked[:r]))
-	limit := inFlightLimit(ranked, delta)
+	limit := math.MaxInt
+	if delta >= 0 {
+		limit = minInFlight(ranked) + delta
+	}
 	i := slices.IndexFunc(ranked, func(c Candidate) bool { return req.withinCap(c, limit) })
 	if i < 0 {
 		for j, c := range ranked {
@@ -157,16 +160,6 @@ func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted
 		}
 	}
 	return ranked[i].Host, i >= r
-}
-
-// inFlightLimit is the in-flight count above which a candidate is over the
-// load cap: delta requests deeper than the least loaded one. A negative delta
-// disables the cap.
-func inFlightLimit(ranked []Candidate, delta int) int {
-	if delta < 0 {
-		return math.MaxInt
-	}
-	return minInFlight(ranked) + delta
 }
 
 // withinCap reports whether the load cap allows the candidate for the

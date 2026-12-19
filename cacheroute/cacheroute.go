@@ -257,14 +257,12 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 			user = nil
 		}
 		req.Key, req.conversation = deriveKeys(s.Secret, salt, promptCacheKey, tools, system, user)
-		if req.conversation != nil && s.MaxPendingTokens > 0 {
-			req.pendingBound = s.MaxPendingTokens
-			if laterTurn(body, path) {
-				// The replica the keys point to is taken to hold the prompt,
-				// so the request leaves it only when the wait there exceeds
-				// computing the whole prompt elsewhere.
-				req.pendingBound += req.promptTokens
-			}
+		req.pendingBound = s.MaxPendingTokens
+		if s.MaxPendingTokens > 0 && laterTurn(body, path) {
+			// The replica the keys point to is taken to hold the prompt, so
+			// the request leaves it only when the wait there exceeds
+			// computing the whole prompt elsewhere.
+			req.pendingBound += req.promptTokens
 		}
 	default:
 		req.Outcome = OutcomeKeyed
