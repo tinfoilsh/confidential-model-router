@@ -60,3 +60,33 @@ all-breakers-open fallback retain their load-guard bypass.
 metrics, which carry only the host, can be split from public traffic.
 Backend overload gauges describe the host's own policy, not every caller's tier.
 Policies reload without a restart.
+
+## Keys by conversation
+
+A model has one routing key by default: tools, system prompt and first user
+message share a window of 1,024 bytes, hashed with `prompt_cache_key`. A hot
+key spreads over the first replicas of its rendezvous order, and each request
+takes the least loaded of them.
+
+`cache_route.key_by_conversation: true` derives two keys instead, in `shadow`
+and in `enforced` mode alike:
+
+- The set key hashes tools and system prompt, 1,024 bytes each. The set is the
+  first replicas of its rendezvous order, sized by the set's request rate
+  (`split_threshold_rpm`).
+- The conversation key hashes `prompt_cache_key` or, without one, the first
+  user message: its first 16 KiB and its length.
+
+A request takes the first replica of its set, in the conversation key's
+rendezvous order, that `max_inflight_delta` allows, so the turns of a
+conversation share a replica. When the cap allows none of the set, it takes
+the next replica of the set key's order that the cap allows. A
+`/v1/completions` prompt and a `/v1/responses` request with
+`previous_response_id` have no first message: the set key orders their set,
+and the first 1,024 bytes of a completions prompt take the system prompt's
+place in it. `stay_after_move` acts on the set: the replica the cap moved a
+request to leads the set's order, so it is in the set for every conversation.
+
+Changing the member re-homes every key of the model. The cache-route metrics
+then count set keys, and `router_cache_route_picks_total` shows where a
+`shadow` model's requests would go.
