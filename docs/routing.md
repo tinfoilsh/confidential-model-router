@@ -148,8 +148,10 @@ failed poll, or a model without an overload policy, since the policy is what
 starts the poll.
 
 `router_backend_pending_prompt_tokens{model,enclave}` is the figure the router
-uses for a replica, the engine's plus its own additions, set at each
-completed poll of an engine that exports the gauge.
+uses for a replica, the engine's plus its own additions, as of the last
+completed poll of an engine that exports the gauge. A failed poll leaves the
+last value in place, while the router stops using a figure older than 15
+seconds.
 `router_cache_route_prompt_bound_moves_total{model}` counts the requests that
 the bound sent to another replica than the in-flight cap alone would have
 chosen; like the other cache-route counters it counts landed requests, and in
