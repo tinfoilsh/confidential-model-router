@@ -453,6 +453,8 @@ var (
 	// prompt work while the request stays where selection sent it, and
 	// stale or unreported when it was not weighed because an enclave it
 	// could go to had no fresh sample or an engine that reports no figure.
+	// A request that goes to an enclave as its recovery probe or as the
+	// last resort is not placed, and not counted.
 	PromptWorkPlacementsTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "router_prompt_work_placements_total",

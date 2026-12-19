@@ -761,6 +761,7 @@ vllm:remaining_uncached_prefill_tokens{model_name="m",state="queued"} 300
 		"a state that is not known":          running + "5\n" + queued + "1\n" + "vllm:remaining_uncached_prefill_tokens{state=\"paused\"} 7\n",
 		"a series without a state":           "vllm:remaining_uncached_prefill_tokens 5\n",
 		"two engines, one without its queue": "vllm:remaining_uncached_prefill_tokens{engine=\"0\",state=\"running\"} 5\nvllm:remaining_uncached_prefill_tokens{engine=\"0\",state=\"queued\"} 1\nvllm:remaining_uncached_prefill_tokens{engine=\"1\",state=\"running\"} 5\n",
+		"two engines, each with one state":   "vllm:remaining_uncached_prefill_tokens{engine=\"0\",state=\"running\"} 5\nvllm:remaining_uncached_prefill_tokens{engine=\"1\",state=\"queued\"} 1\n",
 	} {
 		page.Store(promptWorkPage + "# TYPE vllm:remaining_uncached_prefill_tokens gauge\n" + running + "30\n" + queued + "10\n")
 		m.scrape(t.Context())
@@ -782,6 +783,13 @@ vllm:remaining_uncached_prefill_tokens{model_name="m",state="queued"} 300
 		if tier, waiting := m.tier(&config.OverloadConfig{MaxRequestsWaiting: testQueueLimit}, 0); tier != tierOverloaded || waiting != 1 {
 			t.Errorf("%s: tier %v with %v waiting, want the page's queue of 1", name, tier, waiting)
 		}
+	}
+
+	// Two engines that each report both states are summed.
+	page.Store(promptWorkPage + "vllm:remaining_uncached_prefill_tokens{engine=\"0\",state=\"running\"} 5\nvllm:remaining_uncached_prefill_tokens{engine=\"0\",state=\"queued\"} 1\nvllm:remaining_uncached_prefill_tokens{engine=\"1\",state=\"running\"} 7\nvllm:remaining_uncached_prefill_tokens{engine=\"1\",state=\"queued\"} 2\n")
+	m.scrape(t.Context())
+	if pending, _, unusable := m.prompts.pending(time.Now()); pending != 15 || unusable != "" {
+		t.Errorf("two engines with both states: pending %v, unusable %q, want 15 and a figure", pending, unusable)
 	}
 
 	// Without the setting nothing is exported.

@@ -310,3 +310,25 @@ func TestAnObservedRequestCountsOnItsReplicaUntilTheReplicaIsTakenToReportIt(t *
 	}
 	second.Done()
 }
+
+func TestARequestThatPromptWorkDidNotPlaceIsNotCounted(t *testing.T) {
+	em, m := newWorkManager(), newTestModel("a", "b")
+	for _, enclave := range m.Enclaves {
+		reports(enclave, 0, 0)
+		tripBreaker(enclave)
+	}
+	// With every breaker open a replica takes the request as the last
+	// resort, whatever its prompt work: the request counts as prompt work of
+	// that replica, and as no placement.
+	before := observedPlacements("kept") + observedPlacements("would_move") + observedPlacements("stale") + observedPlacements("unreported")
+	work := em.PromptWork(workTestModel, unkeyed(1000), nil, workObserveSettings)
+	host := placed(t, m, work, "a", "b")
+	work.Forwarded()
+	if got := pendingOn(t, m.Enclaves[host]); got != 1000 {
+		t.Errorf("%v tokens count on the replica that has the request, want 1000", got)
+	}
+	work.Done()
+	if got := observedPlacements("kept") + observedPlacements("would_move") + observedPlacements("stale") + observedPlacements("unreported") - before; got != 0 {
+		t.Errorf("a request that was not placed was counted %v times", got)
+	}
+}

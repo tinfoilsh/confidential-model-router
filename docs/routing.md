@@ -63,15 +63,15 @@ Policies reload without a restart.
 
 ## Placement by prompt work
 
-`cache_route.place_by_prompt_work` makes an `enforced` pool place requests
-by the prompt tokens that its replicas have still to compute: a large
-uncached prompt where the least prompt work waits, a light request where it
-does not wait behind one. With `observe` the router computes each request's
-placement and counts it, and moves no request: each goes to the replica it
-has without the setting. With `enforce` each request goes to the replica it
-is placed on. The setting is off by default, and any other value is off and
-logged as unrecognized. A router released before the setting ignores it, and
-one released before `enforce` takes that value for an unrecognized one.
+`cache_route.place_by_prompt_work` makes an `enforced` pool compute where
+the prompt tokens that its replicas have still to compute would place each
+request: a large uncached prompt where the least prompt work waits, a light
+request where it does not wait behind one. With `observe` the router counts
+the placement and moves no request: each goes to the replica it has without
+the setting. With `enforce` each request goes to the replica it is placed
+on. The setting is off by default, and any other value is off and logged as
+unrecognized. A router released before the setting ignores it, and one
+released before `enforce` takes that value for an unrecognized one.
 
 ```yaml
 cache_route:
@@ -125,7 +125,8 @@ those that were not scored. Under `observe` each request is scored against
 the load that the replicas have with no request moved, so the counts do not
 tell how the load would settle if requests followed their placement. What
 the router counts and remembers of a request is of the replica that served
-it.
+it. A request that goes to a replica as its recovery probe, or as the last
+resort while every breaker is open, is not placed and not counted.
 `router_backend_pending_prompt_tokens{model,enclave}` is each replica's
 figure and `router_backend_prompt_work_reported{model,enclave}` whether it
 has one.
