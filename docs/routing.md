@@ -74,8 +74,9 @@ and in `enforced` mode alike:
 - The set key hashes tools and system prompt, 1,024 bytes each. The set is the
   first replicas of its rendezvous order, sized by the set's request rate
   (`split_threshold_rpm`). It grows at once and shrinks only when the rate has
-  asked for fewer replicas for 10 minutes, so that a rate near a threshold
-  does not move conversations to the extra replica and back.
+  asked for fewer replicas for 10 minutes, to the largest size asked for in
+  that time, so that a rate near a threshold does not move conversations to
+  the extra replica and back.
 - The conversation key hashes `prompt_cache_key` and the first user message
   (its first 16 KiB and its length), each when present. A changed first
   message invalidates what is cached after the shared prefix anyway, so
