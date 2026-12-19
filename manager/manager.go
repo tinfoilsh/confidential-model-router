@@ -852,6 +852,7 @@ func (e *Enclave) shutdown() {
 	}
 	BackendQueueDepth.DeleteLabelValues(e.modelName, e.host)
 	BackendRunningRequests.DeleteLabelValues(e.modelName, e.host)
+	BackendPendingPromptTokens.DeleteLabelValues(e.modelName, e.host)
 	BackendOverloaded.DeleteLabelValues(e.modelName, e.host)
 	CircuitBreakerState.DeleteLabelValues(e.modelName, e.host)
 }

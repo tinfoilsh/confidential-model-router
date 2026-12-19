@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/tinfoilsh/confidential-model-router/cacheroute"
 	"github.com/tinfoilsh/confidential-model-router/config"
@@ -17,8 +19,12 @@ import (
 // TestCacheRoutePoolCarriesPendingPromptTokens polls a metrics page as an
 // engine serves it and reads the figure back from the pool snapshot.
 func TestCacheRoutePoolCarriesPendingPromptTokens(t *testing.T) {
+	var silenced atomic.Bool
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "# TYPE %[1]s gauge\n%[1]s{model_name=\"m\"} 0\n# TYPE %[2]s gauge\n%[2]s{model_name=\"m\",state=\"running\"} 1200\n%[2]s{model_name=\"m\",state=\"queued\"} 300\n", waitingMetricName, pendingMetricName)
+		fmt.Fprintf(w, "# TYPE %[1]s gauge\n%[1]s{model_name=\"m\"} 0\n", waitingMetricName)
+		if !silenced.Load() {
+			fmt.Fprintf(w, "# TYPE %[1]s gauge\n%[1]s{model_name=\"m\",state=\"running\"} 1200\n%[1]s{model_name=\"m\",state=\"queued\"} 300\n", pendingMetricName)
+		}
 	}))
 	defer ts.Close()
 	m := newTestModel("reporting", "silent")
@@ -43,9 +49,17 @@ func TestCacheRoutePoolCarriesPendingPromptTokens(t *testing.T) {
 	if c := candidate("silent"); c.PendingKnown {
 		t.Fatal("an engine that reports no pending prompt tokens must have no figure")
 	}
+	exported := BackendPendingPromptTokens.WithLabelValues(metrics.model, metrics.host)
+	if got := testutil.ToFloat64(exported); got != 1500 {
+		t.Fatalf("the router exports %v pending prompt tokens for the replica, want the engine's 1500", got)
+	}
 	started := m.Enclaves["reporting"].ChargePrompt(700)
 	if c := candidate("reporting"); c.PendingTokens != 2200 {
 		t.Fatalf("pending prompt tokens = %d, want the engine's 1500 and the 700 of a request with no token yet", c.PendingTokens)
+	}
+	metrics.scrape(t.Context())
+	if got := testutil.ToFloat64(exported); got != 2200 {
+		t.Fatalf("the router exports %v pending prompt tokens at the next poll, want the engine's 1500 and the 700 charged", got)
 	}
 	started()
 	started()
@@ -56,6 +70,13 @@ func TestCacheRoutePoolCarriesPendingPromptTokens(t *testing.T) {
 	metrics.updateLatest(counts, time.Now().Add(-sampleStalenessLimit-time.Second))
 	if c := candidate("reporting"); c.PendingKnown {
 		t.Fatal("a stale sample must leave no figure")
+	}
+
+	series := testutil.CollectAndCount(BackendPendingPromptTokens)
+	silenced.Store(true)
+	metrics.scrape(t.Context())
+	if got := testutil.CollectAndCount(BackendPendingPromptTokens); got != series-1 {
+		t.Fatalf("an engine that stops exporting the figure must lose its series: %d series, want %d", got, series-1)
 	}
 }
 

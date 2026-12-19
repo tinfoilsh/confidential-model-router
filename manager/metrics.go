@@ -155,6 +155,7 @@ func (m *enclaveMetrics) configurePolicies(native *config.OverloadConfig, polici
 		m.latestCollected = time.Time{}
 		BackendQueueDepth.DeleteLabelValues(m.model, m.host)
 		BackendRunningRequests.DeleteLabelValues(m.model, m.host)
+		BackendPendingPromptTokens.DeleteLabelValues(m.model, m.host)
 	}
 	m.publishOverloadLocked(wasOverloaded)
 	return poll
@@ -244,6 +245,11 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 	}
 
 	m.updateLatest(counts, time.Now())
+	if pending, known := m.pendingPromptTokens(); known {
+		BackendPendingPromptTokens.WithLabelValues(m.model, m.host).Set(float64(pending))
+	} else {
+		BackendPendingPromptTokens.DeleteLabelValues(m.model, m.host)
+	}
 }
 
 func (m *enclaveMetrics) shutdown() {

@@ -132,6 +132,17 @@ var (
 		[]string{"model", "enclave"},
 	)
 
+	// BackendPendingPromptTokens is the pending prompt work the cache route
+	// reads for a backend, as of each completed poll: the engine's figure
+	// plus the prompts this router has charged since (see chargePrompt).
+	BackendPendingPromptTokens = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "router_backend_pending_prompt_tokens",
+			Help: "Prompt tokens the backend engine has still to compute, plus those of this router's requests the engine may not show yet",
+		},
+		[]string{"model", "enclave"},
+	)
+
 	// BackendOverloaded tracks whether a backend is currently in overload state (1=overloaded, 0=healthy)
 	BackendOverloaded = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
