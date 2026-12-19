@@ -30,8 +30,9 @@ var mediaMembers = map[string]bool{
 	"file_data":   true,
 }
 
-// promptEnd closes a list or an object in the bytes that hashPrompt writes.
-var promptEnd = []byte{0}
+// The bytes that open and close a list and an object in what hashPrompt
+// writes.
+var listOpen, listClose, objectOpen, objectClose = []byte{'['}, []byte{']'}, []byte{'{'}, []byte{'}'}
 
 // promptWork reads a parsed body for placement by prompt work. tokens
 // estimates the prompt's tokens from the bytes of its text. turns holds a
@@ -70,11 +71,12 @@ func promptWork(body map[string]any, path string) (tokens int, turns []uint64, a
 
 // hashPrompt writes v to d as deterministic bytes: every leaf framed with
 // its kind and length, object members in the order of their names, lists and
-// objects closed. It returns the bytes of prompt text in v, which are those
-// of its strings and member names outside mediaMembers.
+// objects opened and closed. It returns the bytes of prompt text in v, which
+// are those of its strings and member names outside mediaMembers.
 func hashPrompt(d *xxhash.Digest, v any) int {
 	switch x := v.(type) {
 	case nil:
+		writeFramed(d, 'z', "")
 		return 0
 	case string:
 		writeFramed(d, 's', x)
@@ -87,20 +89,22 @@ func hashPrompt(d *xxhash.Digest, v any) int {
 		return 0
 	case []any:
 		text := 0
+		d.Write(listOpen)
 		for _, e := range x {
 			text += hashPrompt(d, e)
 		}
-		d.Write(promptEnd)
+		d.Write(listClose)
 		return text
 	case map[string]any:
 		text := 0
+		d.Write(objectOpen)
 		for _, k := range sortedKeys(x) {
 			writeFramed(d, 'k', k)
 			if n := hashPrompt(d, x[k]); !mediaMembers[k] {
 				text += len(k) + n
 			}
 		}
-		d.Write(promptEnd)
+		d.Write(objectClose)
 		return text
 	default:
 		// json.Number renders via String(); anything else contributes

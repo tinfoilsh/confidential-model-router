@@ -124,6 +124,19 @@ func TestAPromptThatExtendsAnotherHasItsLastTurn(t *testing.T) {
 		t.Error("a member hashes the same inside and after the object before it")
 	}
 
+	// A missing value is not an absent one, and an empty list no empty
+	// object.
+	for name, pair := range map[string][2]any{
+		"a null item":       {[]any{"a", nil}, []any{"a"}},
+		"an empty content":  {[]any{}, map[string]any{}},
+		"a list in a list":  {[]any{[]any{"a"}, "b"}, []any{[]any{"a", "b"}}},
+		"a null and a text": {nil, ""},
+	} {
+		if whole(chat(message("user", pair[0])), "/v1/chat/completions") == whole(chat(message("user", pair[1])), "/v1/chat/completions") {
+			t.Errorf("%s: two prompts hash the same", name)
+		}
+	}
+
 	// An object's members are read in the order of their names: the same
 	// prompt hashes the same however its maps are walked.
 	for range 32 {
