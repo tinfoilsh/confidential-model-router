@@ -86,10 +86,11 @@ so that one busy conversation cannot hold every request on its replica; a
 negative value still disables the cap.
 
 - A request that names no conversation takes the least loaded replica of its
-  set, as with one key. A `/v1/completions` prompt names none, and its first
-  1,024 bytes take the system prompt's place in the set key. A `/v1/responses`
-  request with `previous_response_id` names none either, so it does not
-  follow the replica of the request that opened its conversation.
+  set, as with one key. Without a `prompt_cache_key`, a `/v1/completions`
+  prompt names none, and neither does a `/v1/responses` request with
+  `previous_response_id`, which therefore does not follow the replica of the
+  request that opened its conversation. The first 1,024 bytes of a
+  completions prompt take the system prompt's place in the set key.
 - When tools and system prompt flatten to less than 1,024 bytes together,
   there is no set: the conversation key is the request's one key and ranks
   over the whole pool.

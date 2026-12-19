@@ -28,8 +28,9 @@ type CacheRouteConfig struct {
 	// MaxInflightDelta caps how much deeper in-flight a warm pick may be
 	// than the pool's least-loaded replica before the pick falls back to
 	// least-loaded routing. 0 is the strictest cap (warm only on a tie);
-	// omitted or negative disables the cap. A pointer so 0 and omitted
-	// stay distinguishable.
+	// negative disables the cap, and so does omitted unless the model keys
+	// by conversation (see InflightDelta). A pointer so 0 and omitted stay
+	// distinguishable.
 	MaxInflightDelta *int `yaml:"max_inflight_delta,omitempty"`
 	// StayAfterMove keeps a key on the replica the load cap moved it to,
 	// for as long as that replica stays within the cap and the key keeps
