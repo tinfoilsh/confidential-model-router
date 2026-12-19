@@ -145,3 +145,11 @@ A replica without a figure from the last 15 seconds is judged by
 `max_inflight_delta` alone: an engine that does not export the gauge, a
 failed poll, or a model without an overload policy, since the policy is what
 starts the poll.
+
+`router_backend_pending_prompt_tokens{model,enclave}` is the figure the router
+uses for a replica, the engine's plus its own additions, set at each
+completed poll of an engine that exports the gauge.
+`router_cache_route_prompt_bound_moves_total{model}` counts the requests that
+the bound sent to another replica than the in-flight cap alone would have
+chosen; like the other cache-route counters it counts landed requests, and in
+`shadow` mode the pick the model would have made.
