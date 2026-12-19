@@ -332,3 +332,87 @@ func TestARequestThatPromptWorkDidNotPlaceIsNotCounted(t *testing.T) {
 		t.Errorf("a request that was not placed was counted %v times", got)
 	}
 }
+
+// routed sends req as the router does: the cache route decides with the
+// load of the model's replicas, selection and prompt work choose the
+// replica, and the cache route takes the landing. It returns the replica.
+func (k *workKey) routed(req *cacheroute.Request, pending map[string]float64) string {
+	k.t.Helper()
+	for host, enclave := range k.m.Enclaves {
+		reports(enclave, pending[host], 0)
+	}
+	d := k.shadow.Decide(workTestModel, req, k.m.CacheRoutePool(), k.settings)
+	if d == nil {
+		k.t.Fatal("no cache-route decision")
+	}
+	work := k.em.PromptWork(workTestModel, req, d, k.settings)
+	host := placed(k.t, k.m, work, d.Order...)
+	k.shadow.ObserveLanding(workTestModel, req, d, host, k.settings)
+	work.Forwarded()
+	work.Done()
+	return host
+}
+
+// newStayedConversation opens a conversation of 21,008 tokens on a model
+// whose keys stay after a move and whose place_by_prompt_work is placement.
+// The load cap moves its key off home, the replica that the key ranks first,
+// while home holds requests: the conversation is served on stayed, where the
+// key then stays. later is the conversation's request after so many more
+// exchanges, each of 308 or 309 tokens.
+func newStayedConversation(t *testing.T, placement string) (k *workKey, home, stayed string, later func(exchanges int) *cacheroute.Request) {
+	t.Helper()
+	loadCap := observedLoadCap
+	route := &config.CacheRouteConfig{Mode: "enforced", MinPromptBytes: 1, SplitThresholdRPM: 1000, MaxInflightDelta: &loadCap, StayAfterMove: true, PlaceByPromptWork: placement}
+	k = newWorkKey(t, cacheroute.SettingsFrom(route), "a", "b")
+	k.m.CacheRoute = route
+	home, stayed = k.shadow.Decide(workTestModel, k.opening("q"), k.m.CacheRoutePool(), k.settings).Spread()[0], "a"
+	if home == "a" {
+		stayed = "b"
+	}
+	later = func(exchanges int) *cacheroute.Request {
+		messages := []any{map[string]any{"role": "user", "content": strings.Repeat("c", 80_000)}}
+		for range exchanges {
+			messages = append(messages,
+				map[string]any{"role": "assistant", "content": strings.Repeat("a", 400)},
+				map[string]any{"role": "user", "content": strings.Repeat("r", 800)})
+		}
+		return k.request(messages...)
+	}
+	k.m.Enclaves[home].inflight.Store(observedLoadCap + 1)
+	if got := k.routed(later(0), nil); got != stayed {
+		t.Fatalf("with its key's replica over the load cap a conversation opened on %s, not on %s", got, stayed)
+	}
+	k.m.Enclaves[home].inflight.Store(0)
+	return k, home, stayed, later
+}
+
+func TestAnObservedConversationIsWeighedFromTheReplicaItsKeyStaysOn(t *testing.T) {
+	k, home, stayed, later := newStayedConversation(t, "observe")
+	kept, wouldMove := observedPlacements("kept"), observedPlacements("would_move")
+	if next := k.work(later(1)); next.own(stayed) != 308 || next.own(home) != 21_316 {
+		t.Fatalf("the next turn has %v on the replica that its key stays on and %v on its key's home to compute, want 308 and 21316", next.own(stayed), next.own(home))
+	}
+	// With 15,000 tokens pending where its key stays, prompt work places the
+	// turn there: its key's home has all of its prompt to compute. A turn
+	// that the router has no record of is taken to be where its key stays.
+	for _, lost := range []bool{false, true} {
+		if lost {
+			k.em.prompts = newPromptMemory(promptsKept)
+		}
+		if got := k.routed(later(1), map[string]float64{stayed: 15_000}); got != stayed {
+			t.Errorf("record lost %t: a turn was sent to %s, not to %s, where its key stays", lost, got, stayed)
+		}
+	}
+	if kept, wouldMove = observedPlacements("kept")-kept, observedPlacements("would_move")-wouldMove; kept != 2 || wouldMove != 0 {
+		t.Errorf("two turns placed where their key stays: %v counted as kept and %v as ones that would move", kept, wouldMove)
+	}
+	// With 500,000 tokens pending there prompt work places the next turn on
+	// its key's home, and the turn is sent where its key stays.
+	wouldMove = observedPlacements("would_move")
+	if got := k.routed(later(2), map[string]float64{stayed: 500_000}); got != stayed {
+		t.Errorf("a turn was sent to %s, not to %s, where its key stays", got, stayed)
+	}
+	if got := observedPlacements("would_move") - wouldMove; got != 1 {
+		t.Errorf("a turn that prompt work places on its key's home was counted %v times as one that would move", got)
+	}
+}
