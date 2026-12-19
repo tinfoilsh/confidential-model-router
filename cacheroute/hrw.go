@@ -137,19 +137,37 @@ func cappedPick(ranked []Candidate, r, delta int) (host string, demoted bool) {
 // pick chooses the request's replica among ranked, whose first r candidates
 // are its key's set. Without a conversation key it is cappedPick. With one,
 // it puts the set in the conversation key's rendezvous order, in place, and
-// takes the first candidate of ranked that is at most delta requests deeper
-// than the least loaded one: a replica of the set, else the next replica of
-// the set key's order, which demoted reports. A negative delta disables the
-// cap.
+// takes the first candidate of ranked within the load cap (see withinCap): a
+// replica of the set, else the next replica of the set key's order, which
+// demoted reports. When the cap allows no candidate the request stays on the
+// first replica of its order.
 func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted bool) {
 	if req.conversation == nil {
 		return cappedPick(ranked, r, delta)
 	}
 	copy(ranked, rank(*req.conversation, ranked[:r]))
-	limit := math.MaxInt
-	if delta >= 0 {
-		limit = minInFlight(ranked) + delta
-	}
-	i := slices.IndexFunc(ranked, func(c Candidate) bool { return c.InFlight <= limit })
+	limit := inFlightLimit(ranked, delta)
+	i := max(slices.IndexFunc(ranked, func(c Candidate) bool { return req.withinCap(c, limit) }), 0)
 	return ranked[i].Host, i >= r
+}
+
+// inFlightLimit is the in-flight count above which a candidate is over the
+// load cap: delta requests deeper than the least loaded one. A negative delta
+// disables the cap.
+func inFlightLimit(ranked []Candidate, delta int) int {
+	if delta < 0 {
+		return math.MaxInt
+	}
+	return minInFlight(ranked) + delta
+}
+
+// withinCap reports whether the load cap allows the candidate for the
+// request. A replica with a fresh figure of pending prompt tokens is judged
+// by that figure against the request's bound, when it has one; any other by
+// its in-flight count against limit.
+func (req *Request) withinCap(c Candidate, limit int) bool {
+	if req.pendingBound > 0 && c.PendingKnown {
+		return c.PendingTokens <= req.pendingBound
+	}
+	return c.InFlight <= limit
 }

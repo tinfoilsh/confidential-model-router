@@ -61,6 +61,10 @@ const prefixWindowCap = 1024
 // so the cost of the key does not grow with the message.
 const conversationWindowCap = 16 * prefixWindowCap
 
+// promptBytesPerToken converts a prompt's size in bytes to the tokens an
+// engine counts, for the prompt-work cap.
+const promptBytesPerToken = 4
+
 const (
 	// DefaultRetention is the assumed KV-retention window: a replica that
 	// served a key within it is assumed still warm for that key.
@@ -108,6 +112,7 @@ type Settings struct {
 	MaxInflightDelta  int           // load cap on warm picks; negative = disabled
 	StayAfterMove     bool          // a key keeps the replica the load cap moved it to
 	KeyByConversation bool          // a set key and a conversation key instead of one key
+	MaxPendingTokens  int           // prompt-work cap on a first turn; zero = in-flight cap alone
 	Secret            string        // routing secret from SetSecret; "" when none installed
 }
 
@@ -140,6 +145,9 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	}
 	s.StayAfterMove = c.StayAfterMove
 	s.KeyByConversation = c.KeyByConversation
+	if c.CapsByPromptWork() {
+		s.MaxPendingTokens = c.MaxPendingPromptTokens
+	}
 	return s
 }
 
@@ -184,6 +192,10 @@ type Request struct {
 	// conversation orders the replicas of the request's set when the model
 	// keys by conversation, and Key is then the set key. Nil otherwise.
 	conversation *Key
+	// pendingBound is the most prompt tokens a replica may have still to
+	// compute and be within the load cap for this request. Zero when the
+	// in-flight cap alone applies.
+	pendingBound int
 
 	elapsed time.Duration // extraction cost, folded into ComputeSeconds
 }
@@ -229,6 +241,13 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 			user = nil
 		}
 		req.Key, req.conversation = deriveKeys(s.Secret, salt, promptCacheKey, tools, system, user)
+		req.pendingBound = s.MaxPendingTokens
+		if s.MaxPendingTokens > 0 && laterTurn(body, path) {
+			// The replica the keys point to is taken to hold the prompt, so
+			// the request leaves it only when the wait there exceeds
+			// computing the whole prompt elsewhere.
+			req.pendingBound += req.PromptBytes / promptBytesPerToken
+		}
 	default:
 		req.Outcome = OutcomeKeyed
 		req.Key = deriveKey(s.Secret, salt, promptCacheKey, tools, system, user)
@@ -307,6 +326,25 @@ func promptFields(body map[string]any, path string) (tools, system, user any) {
 		}
 	}
 	return tools, system, user
+}
+
+// laterTurn reports whether the request continues a conversation: its history
+// holds an item that is not a message of the caller, or it continues a stored
+// response.
+func laterTurn(body map[string]any, path string) bool {
+	history := body["messages"]
+	if path == "/v1/responses" {
+		if body["previous_response_id"] != nil {
+			return true
+		}
+		history = body["input"]
+	}
+	items, _ := history.([]any)
+	return slices.ContainsFunc(items, func(item any) bool {
+		message, ok := item.(map[string]any)
+		role, _ := message["role"].(string)
+		return ok && role != "system" && role != "developer" && role != "user"
+	})
 }
 
 // firstMessageContent returns the content of the first message whose role is

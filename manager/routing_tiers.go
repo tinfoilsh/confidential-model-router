@@ -181,6 +181,11 @@ func (m *Model) pickTierLocked(order []string, candidates []*Enclave) *Enclave {
 			if enclave.host != host {
 				continue
 			}
+			// The cache route has judged a replica that reports its pending
+			// prompt tokens, so its in-flight count moves no request here.
+			if m.CacheRoute.CapsByPromptWork() && enclave.cacheRouteCandidate().PendingKnown {
+				return enclave
+			}
 			if m.CacheRoute != nil && m.CacheRoute.MaxInflightDelta != nil {
 				cap := *m.CacheRoute.MaxInflightDelta
 				if cap >= 0 && enclave.inflight.Load()-least.inflight.Load() > int64(cap) {

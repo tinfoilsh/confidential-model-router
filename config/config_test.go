@@ -203,6 +203,7 @@ models:
       split_threshold_rpm: 30
       stay_after_move: true
       key_by_conversation: true
+      max_pending_prompt_tokens: 20000
   plain:
     repo: org/repo
     enclaves: [c.example]
@@ -215,7 +216,7 @@ models:
 	if cr == nil {
 		t.Fatal("cache_route block not parsed")
 	}
-	if cr.Mode != "shadow" || cr.RetentionWindowMinutes != 5 || cr.MinPromptBytes != 2048 || cr.SplitThresholdRPM != 30 || !cr.StayAfterMove || !cr.KeyByConversation {
+	if cr.Mode != "shadow" || cr.RetentionWindowMinutes != 5 || cr.MinPromptBytes != 2048 || cr.SplitThresholdRPM != 30 || !cr.StayAfterMove || !cr.KeyByConversation || cr.MaxPendingPromptTokens != 20000 {
 		t.Fatalf("cache_route = %+v", cr)
 	}
 	if cfg.Models["plain"].CacheRoute != nil {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tinfoilsh/confidential-model-router/cacheroute"
+	"github.com/tinfoilsh/confidential-model-router/config"
 )
 
 // TestCacheRoutePoolCarriesPendingPromptTokens polls a metrics page as an
@@ -44,5 +45,31 @@ func TestCacheRoutePoolCarriesPendingPromptTokens(t *testing.T) {
 	metrics.updateLatest(counts, time.Now().Add(-sampleStalenessLimit-time.Second))
 	if c := candidate("reporting"); c.PendingKnown {
 		t.Fatal("a stale sample must leave no figure")
+	}
+}
+
+func TestPromptWorkCapReplacesTheInFlightCapAtSelection(t *testing.T) {
+	m := newTieredTestModel()
+	primary, spill, policy := m.ReservationPools(Caller{OrgID: reservationOverloadOrg})
+	cap := 0
+	m.CacheRoute = &config.CacheRouteConfig{MaxInflightDelta: &cap, KeyByConversation: true, MaxPendingPromptTokens: 1000}
+	m.Enclaves["warm"].inflight.Store(1)
+	selected := func() string {
+		t.Helper()
+		enclave, _, _, _, _ := m.SelectServing([]string{"warm", "sibling"}, true, primary, spill, policy)
+		defer enclave.ReleaseDispatch()
+		return enclave.host
+	}
+
+	if got := selected(); got != "sibling" {
+		t.Fatalf("a replica without a figure must keep the in-flight cap: selected %s", got)
+	}
+	m.Enclaves["warm"].metrics.updateLatest(requestCounts{hasWaiting: true, hasRunning: true, hasPending: true}, time.Now())
+	if got := selected(); got != "warm" {
+		t.Fatalf("the in-flight count must not move a request from a replica judged by its pending prompt tokens: selected %s", got)
+	}
+	m.CacheRoute.MaxPendingPromptTokens = 0
+	if got := selected(); got != "sibling" {
+		t.Fatalf("a model without the prompt-work cap must keep the in-flight cap: selected %s", got)
 	}
 }

@@ -196,23 +196,15 @@ func (s *Shadow) Decide(model string, req *Request, pool Pool, cfg Settings) (d 
 	// of re-concentrating on an already-deep replica.
 	order := make([]string, 0, len(ranked))
 	order = append(order, pick)
-	if delta := cfg.MaxInflightDelta; delta >= 0 {
-		limit := minInFlight(ranked) + delta
-		for _, c := range ranked {
-			if c.Host != pick && c.InFlight <= limit {
-				order = append(order, c.Host)
-			}
+	limit := inFlightLimit(ranked, cfg.MaxInflightDelta)
+	for _, c := range ranked {
+		if c.Host != pick && req.withinCap(c, limit) {
+			order = append(order, c.Host)
 		}
-		for _, c := range ranked {
-			if c.Host != pick && c.InFlight > limit {
-				order = append(order, c.Host)
-			}
-		}
-	} else {
-		for _, c := range ranked {
-			if c.Host != pick {
-				order = append(order, c.Host)
-			}
+	}
+	for _, c := range ranked {
+		if c.Host != pick && !req.withinCap(c, limit) {
+			order = append(order, c.Host)
 		}
 	}
 	return &Decision{
