@@ -25,6 +25,7 @@ func NewAdmissionManagerForTest(data []byte, controlPlaneURL string) (*EnclaveMa
 		controlPlaneURL:    controlPlaneURL,
 		usageContextSecret: "test-context-secret",
 		cacheRouteShadow:   cacheroute.NewShadow(prometheus.NewRegistry()),
+		prompts:            newPromptMemory(promptsKept),
 	}
 	for name, model := range cfg.Models {
 		em.addModel(name, model)

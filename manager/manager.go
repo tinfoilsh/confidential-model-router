@@ -204,6 +204,7 @@ type EnclaveManager struct {
 	unknownModelReporter *billing.UnknownModelReporter
 	usageContextSecret   string
 	cacheRouteShadow     *cacheroute.Shadow
+	prompts              *promptMemory
 	refreshInterval      time.Duration
 	stateMu              sync.Mutex
 	errors               []string
@@ -321,6 +322,7 @@ func (em *EnclaveManager) addEnclave(modelName, host string) (err error) {
 			pricing:   em.ModelPricing,
 		}
 		model.installEnclaveLocked(host, enclave)
+		enclave.metrics.watchPromptWork(model.placesByWorkLocked())
 		enclave.updateOverloadConfig(model.overloadForHostLocked(host), model.spillPoliciesLocked(host))
 		enclave.startKeepAlive()
 		CircuitBreakerState.WithLabelValues(modelName, host).Set(float64(cbClosed))
@@ -512,6 +514,22 @@ func (m *Model) CacheRouteSettings() cacheroute.Settings {
 	return cacheroute.SettingsFrom(m.CacheRoute)
 }
 
+// placesByWorkLocked reports whether the model places requests by prompt
+// work. The caller must hold m.mu.
+func (m *Model) placesByWorkLocked() bool {
+	return cacheroute.SettingsFrom(m.CacheRoute).PlacesByWork
+}
+
+// loadCapLocked returns the model's cap on how many more requests a backend
+// may hold than the least loaded one to take a request for its cache or its
+// prompt work, negative for none. The caller must hold m.mu.
+func (m *Model) loadCapLocked() int {
+	if m.CacheRoute == nil || m.CacheRoute.MaxInflightDelta == nil {
+		return -1
+	}
+	return *m.CacheRoute.MaxInflightDelta
+}
+
 // HasHealthyEnclave reports whether the caller's pools have an enclave with
 // unexpired attestation and a closed circuit breaker. Used by the auto router
 // to skip models whose backends cannot accept requests.
@@ -636,6 +654,7 @@ func NewEnclaveManager(configFile []byte, controlPlaneURL string, usageReporterI
 		unknownModelReporter: billing.NewUnknownModelReporter(controlPlaneURL, usageReporterID, usageReporterSecret),
 		usageContextSecret:   usageContextSecret,
 		cacheRouteShadow:     cacheroute.NewShadow(nil),
+		prompts:              newPromptMemory(promptsKept),
 		refreshInterval:      refreshInterval,
 		debug:                debug,
 	}
@@ -728,6 +747,9 @@ func (em *EnclaveManager) sync() error {
 			model.CacheRoute = configModel.CacheRoute
 			model.applyReservations(modelName, configModel.Reservations, configModel.Hostnames)
 			for host, enclave := range model.Enclaves {
+				if enclave.metrics != nil {
+					enclave.metrics.watchPromptWork(model.placesByWorkLocked())
+				}
 				enclave.updateOverloadConfig(model.overloadForHostLocked(host), model.spillPoliciesLocked(host))
 			}
 			cacheroute.SetMode(modelName, configModel.CacheRoute)
@@ -839,5 +861,7 @@ func (e *Enclave) shutdown() {
 	BackendQueueDepth.DeleteLabelValues(e.modelName, e.host)
 	BackendRunningRequests.DeleteLabelValues(e.modelName, e.host)
 	BackendOverloaded.DeleteLabelValues(e.modelName, e.host)
+	BackendPendingPromptTokens.DeleteLabelValues(e.modelName, e.host)
+	BackendPromptWorkReported.DeleteLabelValues(e.modelName, e.host)
 	CircuitBreakerState.DeleteLabelValues(e.modelName, e.host)
 }

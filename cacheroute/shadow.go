@@ -157,10 +157,23 @@ type Decision struct {
 	Order []string
 
 	pool    Pool
+	ranked  []Candidate
 	home    string
 	r       int
 	demoted bool // the load cap displaced the warm pick
 	elapsed time.Duration
+}
+
+// Spread returns the replicas that the key's requests are spread over while
+// load allows: the first of its ranking, as many as its replication factor,
+// the one it ranks first in front. A replica that the key stays on after a
+// move leads that ranking.
+func (d *Decision) Spread() []string {
+	hosts := make([]string, d.r)
+	for i, c := range d.ranked[:d.r] {
+		hosts[i] = c.Host
+	}
+	return hosts
 }
 
 // Decide computes the routing decision for a keyed request on an enforced
@@ -217,6 +230,7 @@ func (s *Shadow) Decide(model string, req *Request, pool Pool, cfg Settings) (d 
 	return &Decision{
 		Order:   order,
 		pool:    pool,
+		ranked:  ranked,
 		home:    home,
 		r:       r,
 		demoted: demoted,
