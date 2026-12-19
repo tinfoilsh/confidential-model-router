@@ -300,9 +300,9 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 			*metric.present = true
 		}
 	}
-	// A figure that cannot be one, a series that comes twice or a state
-	// without its other make the engine one that reports none: its request
-	// counts stand.
+	// A figure that cannot be one, a series that comes twice, a state that
+	// the router does not know or one without its other make the engine one
+	// that reports none: its request counts stand.
 	states, series, whole := map[string]int{}, map[string]bool{}, true
 	for _, sample := range families[pendingPromptMetricName].GetMetric() {
 		value := math.NaN()
@@ -322,7 +322,8 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 		}
 		slices.Sort(labels)
 		id := strings.Join(labels, pendingPromptLabelsSplit)
-		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || series[id] {
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || series[id] ||
+			(state != pendingPromptRunning && state != pendingPromptQueued) {
 			whole = false
 			break
 		}

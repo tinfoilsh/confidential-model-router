@@ -614,6 +614,7 @@ vllm:remaining_uncached_prefill_tokens{model_name="m",state="queued"} 300
 		"a series that comes twice":          running + "5\n" + queued + "1\n" + running + "5\n" + queued + "1\n",
 		"only the running requests":          running + "5\n",
 		"only the queued requests":           queued + "5\n",
+		"a state that is not known":          running + "5\n" + queued + "1\n" + "vllm:remaining_uncached_prefill_tokens{state=\"paused\"} 7\n",
 		"a series without a state":           "vllm:remaining_uncached_prefill_tokens 5\n",
 		"two engines, one without its queue": "vllm:remaining_uncached_prefill_tokens{engine=\"0\",state=\"running\"} 5\nvllm:remaining_uncached_prefill_tokens{engine=\"0\",state=\"queued\"} 1\nvllm:remaining_uncached_prefill_tokens{engine=\"1\",state=\"running\"} 5\n",
 	} {
