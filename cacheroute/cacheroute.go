@@ -181,8 +181,9 @@ type Request struct {
 	// byte-weighted reuse metrics.
 	PromptBytes int
 
-	// conversation orders the replicas of the request's set when the model
-	// keys by conversation, and Key is then the set key. Nil otherwise.
+	// conversation is the key whose rendezvous order the request walks
+	// inside the set of Key, when the model keys by conversation and the
+	// request names one. Nil otherwise.
 	conversation *Key
 
 	elapsed time.Duration // extraction cost, folded into ComputeSeconds
@@ -264,13 +265,12 @@ func deriveKey(secret, salt, promptCacheKey string, tools, system, user any) Key
 // large tool definitions leave the system prompt its own window. The first
 // user message names the conversation only without a prompt_cache_key: it is
 // flattened up to conversationWindowCap and hashed with the length of the
-// whole message. A request with neither has no conversation of its own and
-// gets the set key in that place.
+// whole message. A request with neither has the set key alone.
 func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (set Key, conversation *Key) {
 	set = Key(cachesalt.Sum(setKeyDomainTag, secret, salt,
 		string(flattenValue(tools, prefixWindowCap)), string(flattenValue(system, prefixWindowCap))))
 	if promptCacheKey == "" && user == nil {
-		return set, &set
+		return set, nil
 	}
 	var window, length string
 	if promptCacheKey == "" {

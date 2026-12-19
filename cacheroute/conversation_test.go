@@ -35,12 +35,16 @@ func harnessBody(system, firstUser string, turns ...string) map[string]any {
 	return map[string]any{"tools": []any{tool}, "messages": messages}
 }
 
-// conversationKeys extracts the set key and the conversation key of a body.
-func conversationKeys(t *testing.T, body map[string]any, path string) (set, conversation Key) {
+// conversationKeys extracts the key of a body and its conversation key, the
+// zero key when it has none.
+func conversationKeys(t *testing.T, body map[string]any, path string) (key, conversation Key) {
 	t.Helper()
 	req := ExtractRequest(body, path, testSalt, byConversation())
-	if req.Outcome != OutcomeKeyed || req.conversation == nil {
-		t.Fatalf("fixture not keyed by conversation: %s", req.Outcome)
+	if req.Outcome != OutcomeKeyed {
+		t.Fatalf("fixture not keyed: %s", req.Outcome)
+	}
+	if req.conversation == nil {
+		return req.Key, Key{}
 	}
 	return req.Key, *req.conversation
 }
@@ -98,8 +102,8 @@ func TestKeyByConversationWithoutAFirstMessage(t *testing.T) {
 	long := strings.Repeat("x", 5000)
 
 	set, conversation := conversationKeys(t, map[string]any{"prompt": long}, "/v1/completions")
-	if conversation != set {
-		t.Error("a completions prompt has no conversation: the set key must take its place")
+	if conversation != (Key{}) {
+		t.Error("a completions prompt names no conversation")
 	}
 	if otherSet, _ := conversationKeys(t, map[string]any{"prompt": "y" + long}, "/v1/completions"); otherSet == set {
 		t.Error("the prefix of a completions prompt must move the set key")
@@ -113,11 +117,11 @@ func TestKeyByConversationWithoutAFirstMessage(t *testing.T) {
 		}
 	}
 	set, conversation = conversationKeys(t, response("first turn", nil), "/v1/responses")
-	if conversation == set {
+	if conversation == (Key{}) {
 		t.Error("the first user message of a whole input must name the conversation")
 	}
 	for _, turn := range []string{"second turn", "third turn"} {
-		if storedSet, stored := conversationKeys(t, response(turn, "resp_1"), "/v1/responses"); storedSet != set || stored != set {
+		if storedSet, stored := conversationKeys(t, response(turn, "resp_1"), "/v1/responses"); storedSet != set || stored != (Key{}) {
 			t.Errorf("%s: an input that continues a stored response must be keyed by its set alone", turn)
 		}
 	}
@@ -274,6 +278,25 @@ func TestSetStaysWhereTheLoadCapMovedIt(t *testing.T) {
 	s.ObserveLanding(model, turn("1"), moving, moving.Order[0], cfg)
 	if d := s.Decide(model, turn("2"), loadedBy(nil), cfg); d.Order[0] != setOrder[1] {
 		t.Fatalf("the replica the cap moved the set to must serve its other conversations too: %v", d.Order)
+	}
+}
+
+// TestRequestWithoutAConversationBalancesInItsSet sends completions, which
+// name no conversation, to a set of two.
+func TestRequestWithoutAConversationBalancesInItsSet(t *testing.T) {
+	s, _, _ := newTestShadow(t)
+	model := "conversation-" + t.Name()
+	cfg := byConversation()
+	req := ExtractRequest(map[string]any{"prompt": strings.Repeat("x", 5000)}, "/v1/completions", testSalt, cfg)
+	pool := Pool{Size: 4, Candidates: hosts("a", "b", "c", "d")}
+	setOrder := rankedHosts(req.Key, pool.Candidates)
+	for range DefaultSplitThresholdRPM + 1 {
+		s.ObserveLanding(model, req, s.Decide(model, req, pool, cfg), setOrder[0], cfg)
+	}
+
+	busy := Pool{Size: 4, Candidates: loaded(setOrder[0], 3, setOrder[1], 1, setOrder[2], 0, setOrder[3], 0)}
+	if d := s.Decide(model, req, busy, cfg); d.Order[0] != setOrder[1] {
+		t.Fatalf("a request that names no conversation must take the least loaded replica of its set, %s: %v", setOrder[1], d.Order)
 	}
 }
 
