@@ -90,13 +90,19 @@ another. A replica's score is the sum of:
   seconds are for the replica to receive, parse and tokenize a prompt before
   its engine reports it; a request may be counted twice for that long;
 - what the request has to compute there, of a prompt estimated at four bytes
-  of text a token and at most 1,048,576 tokens: what the prompt grew by on
-  the replica that served the request it continues; on the first replica of
-  its routing key, the part of the prompt that this replica is not taken to
-  have cached; the whole prompt on any other. The cached part of a routing
-  key is a moving mean of cached over prompt tokens in the usage of the
-  responses that its first replica gave to requests that continued no
-  other, and nothing before the first of them;
+  of text a token and at most 1,048,576 tokens:
+  - on the replica that served the request it continues, what the prompt
+    grew by;
+  - for a later turn that continues no request this router remembers, on the
+    first replica of its routing key, what follows the model's last answer
+    in the prompt: its earlier turns are taken to be cached there. A later
+    turn is a chat with an assistant message, or a Responses input with an
+    assistant message, a function call or a reasoning item;
+  - on any other replica that its routing key is spread over, the prompt
+    without the key's shared prefix: a moving mean of the cached prompt
+    tokens in the usage of the responses that those replicas gave to first
+    turns of the key, and nothing before the first of them;
+  - the whole prompt on every other replica;
 - for a request with at least 100,000 tokens to compute on every replica,
   50,000 tokens for each request that the replica runs or queues.
 
@@ -115,8 +121,14 @@ figure and `router_backend_prompt_work_reported{model,enclave}` whether it
 has one.
 
 The router keeps a hash of the latest prompt of up to 65,536 conversations,
-to tell what a request continues, and the cached part of up to 65,536
-routing keys. Each router instance knows its own requests only and starts
-with none. Requests of the tool loop and file conversions are neither placed
-nor counted this way, and a `/v1/completions` prompt given as token ids is
+to tell what a request continues, and the shared prefix of up to 65,536
+routing keys. Each router instance knows its own requests only, learns its
+shared prefixes alone and starts with none after a restart.
+
+Known limits. The 2 seconds are an estimate that is still to be measured,
+and one prompt may count for more tokens than a model's context holds. A
+later turn of a conversation that moved off its key's first replica, and
+whose record the router lost, is taken to be on that first replica once.
+Requests of the tool loop and file conversions are neither placed nor
+counted this way, and a `/v1/completions` prompt given as token ids is
 estimated at the least.

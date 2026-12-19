@@ -395,123 +395,267 @@ func TestTheLoadCapBoundsWhereARequestMovesForPromptWork(t *testing.T) {
 	}
 }
 
-func TestWhatAKeysReplicaHasCachedIsLearnedFromUsage(t *testing.T) {
-	shadow := cacheroute.NewShadow(prometheus.NewRegistry())
+// workKey is the pool, the shadow and the prompts of one routing key in the
+// tests of what a request has cached: every prompt opens with the same
+// system prompt, which is all of the key.
+type workKey struct {
+	t        *testing.T
+	em       *EnclaveManager
+	m        *Model
+	shadow   *cacheroute.Shadow
+	pool     cacheroute.Pool
+	settings cacheroute.Settings
+}
+
+func newWorkKey(t *testing.T, settings cacheroute.Settings, hosts ...string) *workKey {
+	shadow := cacheroute.NewShadow(prometheus.NewRegistry(), cacheroute.WithNowFunc(func() time.Time { return time.Unix(1_800_000_000, 0) }))
 	t.Cleanup(shadow.Close)
-	pool := cacheroute.Pool{Size: 2, Candidates: []cacheroute.Candidate{{Host: "a"}, {Host: "b"}}}
-	system := map[string]any{"role": "system", "content": strings.Repeat("s", 4000)}
-	// Each prompt has 8032 bytes of text, 2008 tokens, and the routing key
-	// of the system prompt.
-	opening := func(question string, salt string) *cacheroute.Request {
-		body := map[string]any{"messages": []any{system, map[string]any{"role": "user", "content": strings.Repeat(question, 4000)}}}
-		return cacheroute.ExtractRequest(body, "/v1/chat/completions", salt, workTestSettings)
+	k := &workKey{t: t, em: newWorkManager(), m: newTestModel(hosts...), shadow: shadow, pool: cacheroute.Pool{Size: len(hosts)}, settings: settings}
+	for _, host := range hosts {
+		k.pool.Candidates = append(k.pool.Candidates, cacheroute.Candidate{Host: host})
 	}
-	em, m := newWorkManager(), newTestModel("a", "b")
-	home := shadow.Decide(workTestModel, opening("q", "salt"), pool, workTestSettings).Home()
+	return k
+}
+
+var workKeySystem = map[string]any{"role": "system", "content": strings.Repeat("s", 4000)}
+
+// request reads a prompt of the key: the system prompt and messages.
+func (k *workKey) request(messages ...any) *cacheroute.Request {
+	body := map[string]any{"messages": append([]any{workKeySystem}, messages...)}
+	return cacheroute.ExtractRequest(body, "/v1/chat/completions", "salt", k.settings)
+}
+
+// opening reads a first turn of 4000 bytes of the letter given: with the
+// system prompt 8032 bytes of text, 2008 tokens.
+func (k *workKey) opening(letter string) *cacheroute.Request {
+	return k.request(map[string]any{"role": "user", "content": strings.Repeat(letter, 4000)})
+}
+
+func (k *workKey) work(req *cacheroute.Request) *PromptWork {
+	return k.em.PromptWork(workTestModel, req, k.shadow.Decide(workTestModel, req, k.pool, k.settings), k.settings)
+}
+
+// serve places w with the pending tokens given by host and the cache
+// route's order, forwards it, takes the usage of its response and ends it.
+// It returns the replica that took it.
+func (k *workKey) serve(w *PromptWork, pending map[string]float64, order []string, usage *tokencount.Usage) string {
+	k.t.Helper()
+	for host, enclave := range k.m.Enclaves {
+		reports(enclave, pending[host], 0)
+	}
+	host := placed(k.t, k.m, w, order...)
+	w.Forwarded()
+	if usage != nil {
+		w.learn(usage)
+	}
+	w.Done()
+	return host
+}
+
+func cachedUsage(prompt, cached int) *tokencount.Usage {
+	return &tokencount.Usage{PromptTokens: prompt, PromptTokensDetails: &tokencount.PromptTokensDetails{CachedTokens: cached}}
+}
+
+func TestTheSharedPrefixOfAKeyIsLearnedFromUsage(t *testing.T) {
+	k := newWorkKey(t, workTestSettings, "a", "b")
+	first := k.shadow.Decide(workTestModel, k.opening("q"), k.pool, k.settings).Spread()[0]
 	other := "a"
-	if home == "a" {
+	if first == "a" {
 		other = "b"
 	}
-	work := func(req *cacheroute.Request) *PromptWork {
-		return em.PromptWork(workTestModel, req, shadow.Decide(workTestModel, req, pool, workTestSettings), workTestSettings)
-	}
-	usage := func(prompt, cached int) *tokencount.Usage {
-		return &tokencount.Usage{PromptTokens: prompt, PromptTokensDetails: &tokencount.PromptTokensDetails{CachedTokens: cached}}
-	}
-	// serve sends a request of the key where it is placed with pending
-	// tokens on the key's replica, and returns the replica that takes it.
-	serve := func(w *PromptWork, pending float64, u *tokencount.Usage) string {
-		t.Helper()
-		reports(m.Enclaves[home], pending, 0)
-		reports(m.Enclaves[other], 0, 0)
-		host := placed(t, m, w, home, other)
-		w.Forwarded()
-		w.learn(u)
-		w.Done()
-		return host
-	}
+	order := []string{first, other}
 
 	// Before a response tells what the key's replica has cached, a request
-	// is taken to compute its whole prompt there, and 9,000 pending tokens
-	// send it away.
-	first := work(opening("q", "salt"))
-	if first.own(home) != 2008 || first.own(other) != 2008 {
-		t.Fatalf("with nothing learned: %v on the key's replica, %v on the other, want 2008 on both", first.own(home), first.own(other))
+	// is taken to compute its whole prompt there.
+	opening := k.work(k.opening("q"))
+	if opening.own(first) != 2008 || opening.own(other) != 2008 {
+		t.Fatalf("with nothing learned: %v on the key's replica, %v on the other, want 2008 on both", opening.own(first), opening.own(other))
 	}
-	if got := serve(first, 0, usage(2000, 1500)); got != home {
-		t.Fatalf("on an idle pool a request went to %s, not to its key's %s", got, home)
+	if got := k.serve(opening, nil, order, cachedUsage(2000, 1500)); got != first {
+		t.Fatalf("on an idle pool a request went to %s, not to its key's %s", got, first)
 	}
 
-	// Three quarters of that prompt were cached: the next conversation of
-	// the key has a quarter to compute on the key's replica and stays, 9,502
-	// against 2,008.
-	second := work(opening("r", "salt"))
-	if second.own(home) != 502 || second.own(other) != 2008 {
-		t.Fatalf("with a share of 0.75: %v on the key's replica, %v on the other, want 502 and 2008", second.own(home), second.own(other))
+	// Three quarters of that prompt were cached, 1506 tokens of the
+	// router's estimate: the next conversation of the key has 502 to
+	// compute on the key's replica and stays with 9,000 pending there,
+	// 9,502 against 2,008.
+	second := k.work(k.opening("r"))
+	if second.own(first) != 502 || second.own(other) != 2008 {
+		t.Fatalf("with a prefix of 1506: %v on the key's replica, %v on the other, want 502 and 2008", second.own(first), second.own(other))
 	}
-	if got := serve(second, 9_000, usage(2000, 500)); got != home {
+	if got := k.serve(second, map[string]float64{first: 9_000}, order, cachedUsage(2000, 500)); got != first {
 		t.Errorf("a first turn left its key's replica, which has most of its prompt cached, for %s", got)
 	}
 
-	// The mean moves a fifth of the way to each new response: 0.65.
-	third := work(opening("t", "salt"))
-	if third.own(home) != 702 {
-		t.Fatalf("with a share of 0.65: %v on the key's replica, want 702", third.own(home))
+	// The mean moves a fifth of the way to each response: 1305.2 tokens. It
+	// is a length: a prompt twice as long has that much cached, no more.
+	if got := k.work(k.opening("t")).own(first); got != 702 {
+		t.Fatalf("with a prefix of 1305.2: %v on the key's replica, want 702", got)
+	}
+	// 16,032 bytes of text.
+	long := k.work(k.request(map[string]any{"role": "user", "content": strings.Repeat("l", 12_000)}))
+	if long.own(first) != 2702 || long.own(other) != 4008 {
+		t.Errorf("a prompt of 4008 tokens: %v on the key's replica, %v on the other, want 2702 and 4008", long.own(first), long.own(other))
 	}
 
-	// A later turn of a conversation that the router has no record of is
-	// estimated the same way.
-	missed := map[string]any{"messages": []any{
-		system, map[string]any{"role": "user", "content": strings.Repeat("m", 4000)},
-		map[string]any{"role": "assistant", "content": strings.Repeat("a", 400)},
-		map[string]any{"role": "user", "content": strings.Repeat("n", 800)},
-	}}
-	// 9267 bytes of text, 2316 tokens, of which 0.35 are 810.
-	later := work(cacheroute.ExtractRequest(missed, "/v1/chat/completions", "salt", workTestSettings))
-	if later.own(home) != 810 || later.own(other) != 2316 {
-		t.Errorf("a later turn without a record: %v on the key's replica, %v on the other, want 810 and 2316", later.own(home), later.own(other))
+	// Responses that tell nothing of the key's shared prefix leave the
+	// mean: one to a request that continues another, one to a later turn,
+	// one from a replica that the key is not spread over, one to a prompt
+	// that was sent before, one without cached tokens, one without prompt
+	// tokens.
+	prefix := func() float64 { return k.work(k.opening("u")).prefix }
+	k.serve(k.work(k.opening("t")), nil, order, cachedUsage(2000, 0))
+	if got := prefix(); !(math.Abs(got-1044.16) <= 1e-6) {
+		t.Fatalf("after a response with nothing cached the prefix is %v, want 1044.16", got)
 	}
-
-	// Responses that tell nothing of what the key's replica holds for a
-	// new conversation leave the mean: one to a request that continues
-	// another, one from another replica, one without cached tokens, one
-	// without prompt tokens.
-	serve(third, 0, usage(2000, 0))
-	share := func() float64 { return work(opening("u", "salt")).share }
-	if got := share(); !(math.Abs(got-0.52) <= 1e-9) {
-		t.Fatalf("after a response with nothing cached the share is %v, want 0.52", got)
+	answer := map[string]any{"role": "assistant", "content": "an answer"}
+	continuing := k.work(k.request(map[string]any{"role": "user", "content": strings.Repeat("t", 4000)}, answer))
+	if !continuing.continued {
+		t.Fatal("the next turn of a request that was served continues nothing")
 	}
-	continuing := map[string]any{"messages": []any{
-		system, map[string]any{"role": "user", "content": strings.Repeat("t", 4000)},
-		map[string]any{"role": "assistant", "content": "an answer"},
-	}}
-	if got := serve(work(cacheroute.ExtractRequest(continuing, "/v1/chat/completions", "salt", workTestSettings)), 0, usage(2000, 2000)); got != home {
-		t.Fatalf("a continuing request went to %s", got)
-	}
-	if got := serve(work(opening("v", "salt")), 500_000, usage(2000, 2000)); got != other {
+	k.serve(continuing, nil, order, cachedUsage(2000, 2000))
+	k.serve(k.work(k.request(map[string]any{"role": "user", "content": strings.Repeat("m", 4000)}, answer)), nil, order, cachedUsage(2000, 2000))
+	if got := k.serve(k.work(k.opening("v")), map[string]float64{first: 500_000}, order, cachedUsage(2000, 2000)); got != other {
 		t.Fatalf("a request went to %s with 500,000 tokens pending there", got)
 	}
-	serve(work(opening("w", "salt")), 0, &tokencount.Usage{PromptTokens: 2000})
-	serve(work(opening("x", "salt")), 0, &tokencount.Usage{PromptTokensDetails: &tokencount.PromptTokensDetails{}})
-	if got := share(); !(math.Abs(got-0.52) <= 1e-9) {
-		t.Errorf("the share is %v after responses that tell nothing of it, want 0.52", got)
+	k.serve(k.work(k.opening("v")), nil, order, cachedUsage(2000, 2000))
+	k.serve(k.work(k.opening("w")), nil, order, &tokencount.Usage{PromptTokens: 2000})
+	k.serve(k.work(k.opening("x")), nil, order, &tokencount.Usage{PromptTokensDetails: &tokencount.PromptTokensDetails{}})
+	if got := prefix(); !(math.Abs(got-1044.16) <= 1e-6) {
+		t.Errorf("the prefix is %v after responses that tell nothing of it, want 1044.16", got)
 	}
 
 	// A prompt that is all cached still counts for the least, and another
-	// caller's key has a share of its own.
-	for _, question := range "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" {
-		serve(work(opening(string(question), "salt")), 0, usage(2000, 2000))
+	// caller's key has a prefix of its own.
+	for _, letter := range "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" {
+		k.serve(k.work(k.opening(string(letter))), nil, order, cachedUsage(2000, 2000))
 	}
-	if got := work(opening("z", "salt")).own(home); got != 16 {
+	if got := k.work(k.opening("z")).own(first); got != 16 {
 		t.Errorf("with everything cached: %v on the key's replica, want 16", got)
 	}
-	stranger := opening("q", "another salt")
-	if got := work(stranger); got.own("a") != 2008 || got.own("b") != 2008 {
+	stranger := cacheroute.ExtractRequest(map[string]any{"messages": []any{workKeySystem, map[string]any{"role": "user", "content": strings.Repeat("q", 4000)}}}, "/v1/chat/completions", "another salt", k.settings)
+	if got := k.work(stranger); got.own("a") != 2008 || got.own("b") != 2008 {
 		t.Errorf("another caller's request has %v on a and %v on b to compute, want 2008 on both", got.own("a"), got.own("b"))
 	}
 }
 
-func TestTheRouterRemembersTheLatestPromptsAndSharesAndNoMore(t *testing.T) {
+func TestAConversationThatMovedStaysOnTheReplicaThatHoldsIt(t *testing.T) {
+	k := newWorkKey(t, workTestSettings, "a", "b")
+	first := k.shadow.Decide(workTestModel, k.opening("q"), k.pool, k.settings).Spread()[0]
+	moved := "a"
+	if first == "a" {
+		moved = "b"
+	}
+	order := []string{first, moved}
+	// The key's first replica has 95 of 100 tokens of a first turn cached:
+	// a shared prefix of 1907 tokens.
+	k.serve(k.work(k.opening("q")), nil, order, cachedUsage(2000, 1900))
+
+	// A conversation of 84,032 bytes of text, 21,008 tokens, opens while
+	// the key's replica is busy, and moves.
+	question := map[string]any{"role": "user", "content": strings.Repeat("c", 80_000)}
+	if got := k.serve(k.work(k.request(question)), map[string]float64{first: 500_000}, order, nil); got != moved {
+		t.Fatalf("a conversation opened on %s with 500,000 tokens pending there", got)
+	}
+
+	// Its next turn has 308 tokens more. The replica that holds it has them
+	// to compute; the key's first replica holds the shared prefix alone,
+	// and has 19,408 to compute.
+	next := k.work(k.request(question,
+		map[string]any{"role": "assistant", "content": strings.Repeat("a", 400)},
+		map[string]any{"role": "user", "content": strings.Repeat("r", 800)}))
+	if next.own(moved) != 308 || next.own(first) != 19_408 {
+		t.Fatalf("the next turn has %v on the replica that holds it and %v on the key's first to compute, want 308 and 19408", next.own(moved), next.own(first))
+	}
+	// With 5,000 tokens pending where it is, it stays there.
+	if got := k.serve(next, map[string]float64{moved: 5_000}, order, nil); got != moved {
+		t.Errorf("a conversation left the replica that holds it for %s, which holds the shared prefix alone", got)
+	}
+}
+
+func TestALaterTurnWithoutARecordIsTakenToBeOnItsKeysFirstReplica(t *testing.T) {
+	k := newWorkKey(t, workTestSettings, "a", "b")
+	first := k.shadow.Decide(workTestModel, k.opening("q"), k.pool, k.settings).Spread()[0]
+	other := "a"
+	if first == "a" {
+		other = "b"
+	}
+	order := []string{first, other}
+	// A conversation of 440,032 bytes of text, 110,008 tokens, is served on
+	// its key's first replica.
+	question := map[string]any{"role": "user", "content": strings.Repeat("c", 436_000)}
+	if got := k.serve(k.work(k.request(question)), nil, order, nil); got != first {
+		t.Fatalf("a conversation opened on %s on an idle pool", got)
+	}
+	later := k.request(question,
+		map[string]any{"role": "assistant", "content": strings.Repeat("a", 400)},
+		map[string]any{"role": "user", "content": strings.Repeat("r", 800)})
+	if recorded := k.work(later); recorded.own(first) != 308 {
+		t.Fatalf("with a record the next turn has %v to compute on its replica, want 308", recorded.own(first))
+	}
+
+	// The router forgets what it forwarded. The next turn holds an answer
+	// of the model: its earlier turns are taken to be where its key sends
+	// them, and it has the 203 tokens after that answer to compute there.
+	k.em.prompts = newPromptMemory(promptsKept)
+	forgotten := k.work(later)
+	if forgotten.continued || forgotten.own(first) != 203 || forgotten.own(other) != 110_316 {
+		t.Fatalf("without a record the next turn has %v on its key's first replica and %v on the other, want 203 and 110316", forgotten.own(first), forgotten.own(other))
+	}
+	// It is no heavy request, and stays although its replica holds a
+	// request more than the other.
+	for host, enclave := range k.m.Enclaves {
+		reports(enclave, 0, map[string]float64{first: 1}[host])
+	}
+	enclave, _, _, _, _ := k.m.SelectServingByWork(forgotten, order, true, nil, nil, k.m.Overload)
+	if enclave.host != first || forgotten.heavy {
+		t.Errorf("a later turn of 110,316 tokens went to %s, heavy %t, want its warm replica %s", enclave.host, forgotten.heavy, first)
+	}
+	enclave.ReleaseDispatch()
+	forgotten.Done()
+
+	// A first turn of that size has no earlier turn anywhere.
+	if opening := k.work(k.request(map[string]any{"role": "user", "content": strings.Repeat("d", 436_000)})); opening.own(first) != 110_008 {
+		t.Errorf("a first turn has %v to compute on its key's first replica, want 110008", opening.own(first))
+	}
+}
+
+func TestAKeyThatIsSpreadHasItsPrefixOnEveryReplicaOfItsSpread(t *testing.T) {
+	settings := cacheroute.SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", MinPromptBytes: 1, SplitThresholdRPM: 2, PlaceByPromptWork: true})
+	k := newWorkKey(t, settings, "a", "b", "c")
+	// Three requests of the key in a minute, at two a replica, spread it
+	// over two replicas.
+	opening := k.opening("q")
+	for range 3 {
+		k.shadow.ObserveLanding(workTestModel, opening, k.shadow.Decide(workTestModel, opening, k.pool, settings), "a", settings)
+	}
+	spread := k.shadow.Decide(workTestModel, opening, k.pool, settings).Spread()
+	if len(spread) != 2 {
+		t.Fatalf("the key is spread over %v, want two replicas", spread)
+	}
+	var outside string
+	for host := range k.m.Enclaves {
+		if host != spread[0] && host != spread[1] {
+			outside = host
+		}
+	}
+	order := []string{spread[1], spread[0], outside}
+
+	// A response of the second replica of the spread tells the prefix too.
+	if got := k.serve(k.work(k.opening("q")), nil, order, cachedUsage(2000, 1500)); got != spread[1] {
+		t.Fatalf("on an idle pool a request went to %s, not to the cache route's %s", got, spread[1])
+	}
+	next := k.work(k.opening("r"))
+	if next.own(spread[0]) != 502 || next.own(spread[1]) != 502 || next.own(outside) != 2008 {
+		t.Fatalf("a first turn has %v and %v on the replicas of its spread and %v outside, want 502, 502 and 2008", next.own(spread[0]), next.own(spread[1]), next.own(outside))
+	}
+	// Neither replica of the spread draws the request from the other.
+	if got := k.serve(next, nil, order, nil); got != spread[1] {
+		t.Errorf("a first turn left the replica of its spread that the cache route chose for %s", got)
+	}
+}
+
+func TestTheRouterRemembersTheLatestPromptsAndPrefixesAndNoMore(t *testing.T) {
 	em := &EnclaveManager{prompts: newPromptMemory(2)}
 	request := func(key byte, turns ...uint64) *PromptWork {
 		req := &cacheroute.Request{Outcome: cacheroute.OutcomeKeyed, Key: cacheroute.Key{key}, PromptTokens: 5000, Turns: turns}
@@ -546,14 +690,14 @@ func TestTheRouterRemembersTheLatestPromptsAndSharesAndNoMore(t *testing.T) {
 		t.Errorf("%d prompts remembered, want 2", got)
 	}
 
-	// A third key's share pushes out the one learned first.
+	// A third key's shared prefix pushes out the one learned first.
 	for key := byte(1); key <= 3; key++ {
 		learner := request(key)
 		learner.learns = true
 		learner.learn(&tokencount.Usage{PromptTokens: 100, PromptTokensDetails: &tokencount.PromptTokensDetails{CachedTokens: 50}})
 	}
-	if request(1).share != 0 || request(2).share != 0.5 || request(3).share != 0.5 {
-		t.Errorf("shares of three keys with room for two: %v, %v, %v, want 0, 0.5 and 0.5", request(1).share, request(2).share, request(3).share)
+	if request(1).prefix != 0 || request(2).prefix != 2500 || request(3).prefix != 2500 {
+		t.Errorf("prefixes of three keys with room for two: %v, %v, %v, want 0, 2500 and 2500", request(1).prefix, request(2).prefix, request(3).prefix)
 	}
 }
 

@@ -169,10 +169,15 @@ type Request struct {
 	// PromptTokens estimates the prompt's tokens from its text. Turns
 	// identifies the prompt as it stood after each of its latest messages,
 	// the whole prompt last: a request continues an earlier one whose whole
-	// prompt is one of its turns. Both are set only for a model that places
-	// by prompt work, Turns only for a keyed request.
+	// prompt is one of its turns. Later is set when the prompt holds an
+	// answer of the model, which makes the request a later turn of its
+	// conversation, and NewTokens estimates the prompt after the last such
+	// answer. All are set only for a model that places by prompt work, and
+	// all but PromptTokens only for a keyed request.
 	PromptTokens int
 	Turns        []uint64
+	Later        bool
+	NewTokens    int
 
 	elapsed time.Duration // extraction cost, folded into ComputeSeconds
 }
@@ -211,9 +216,10 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 		req.Key = deriveKey(s.Secret, salt, promptCacheKey, tools, system, user)
 	}
 	if s.PlacesByWork {
-		req.PromptTokens, req.Turns = promptWork(body, path)
-		if req.Outcome != OutcomeKeyed {
-			req.Turns = nil
+		prompt := readPrompt(body, path)
+		req.PromptTokens = prompt.tokens
+		if req.Outcome == OutcomeKeyed {
+			req.Turns, req.Later, req.NewTokens = prompt.turns, prompt.later, prompt.newTokens
 		}
 	}
 	return req

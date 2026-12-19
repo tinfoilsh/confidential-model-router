@@ -89,7 +89,7 @@ func ForwardedPromptWorkForTest(em *EnclaveManager, modelName string) map[string
 	defer model.mu.RUnlock()
 	forwarded := make(map[string]float64, len(model.Enclaves))
 	for host, enclave := range model.Enclaves {
-		forwarded[host] = enclave.metrics.prompts.forwarded()
+		forwarded[host] = enclave.metrics.prompts.counted()
 	}
 	return forwarded
 }

@@ -34,13 +34,33 @@ var mediaMembers = map[string]bool{
 // writes.
 var listOpen, listClose, objectOpen, objectClose = []byte{'['}, []byte{']'}, []byte{'{'}, []byte{'}'}
 
-// promptWork reads a parsed body for placement by prompt work. tokens
-// estimates the prompt's tokens from the bytes of its text. turns holds a
-// hash of the prompt as it stood after each of its last promptTurnsCap
-// messages, tools and instructions included and the whole prompt last, so
-// that a prompt that extends another has the other's last turn among its
-// own.
-func promptWork(body map[string]any, path string) (tokens int, turns []uint64) {
+// prompt is what placement by prompt work reads of a request's prompt.
+type prompt struct {
+	// tokens estimates the prompt's tokens from the bytes of its text.
+	tokens int
+	// turns holds a hash of the prompt as it stood after each of its last
+	// promptTurnsCap messages, tools and instructions included and the
+	// whole prompt last, so that a prompt that extends another has the
+	// other's last turn among its own.
+	turns []uint64
+	// later is set when one of the messages is the model's: an assistant
+	// message of a chat, or an assistant message, a function call or a
+	// reasoning item of a Responses input. A completion prompt has none.
+	// newTokens estimates the messages after the last of them.
+	later     bool
+	newTokens int
+}
+
+// fromModel reports whether a message of a prompt is the model's own.
+func fromModel(message any) bool {
+	m, ok := message.(map[string]any)
+	return ok && (m["role"] == "assistant" || m["type"] == "function_call" || m["type"] == "reasoning")
+}
+
+// readPrompt reads a parsed body for placement by prompt work.
+func readPrompt(body map[string]any, path string) prompt {
+	var read prompt
+	newText := 0
 	d := xxhash.New()
 	text := hashPrompt(d, body["tools"])
 	var messages any
@@ -58,12 +78,17 @@ func promptWork(body map[string]any, path string) (tokens int, turns []uint64) {
 		list = []any{messages}
 	}
 	for i, message := range list {
-		text += hashPrompt(d, message)
+		n := hashPrompt(d, message)
+		text += n
 		if i >= len(list)-promptTurnsCap {
-			turns = append(turns, d.Sum64())
+			read.turns = append(read.turns, d.Sum64())
+		}
+		if newText += n; fromModel(message) {
+			read.later, newText = true, 0
 		}
 	}
-	return text / promptBytesPerToken, turns
+	read.tokens, read.newTokens = text/promptBytesPerToken, newText/promptBytesPerToken
+	return read
 }
 
 // hashPrompt writes v to d as deterministic bytes: every leaf framed with

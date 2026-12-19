@@ -58,11 +58,11 @@ const (
 	// estimate of the time that a replica takes to receive, parse and
 	// tokenize a large prompt before its engine queues it and reports it.
 	promptChargeHold = 2 * time.Second
-	// cachedShareWeight is the weight of the latest response in the cached
-	// share that the router keeps for a routing key.
-	cachedShareWeight = 0.2
+	// sharedPrefixWeight is the weight of the latest response in the shared
+	// prefix that the router keeps for a routing key.
+	sharedPrefixWeight = 0.2
 	// promptsKept bounds the prompts that the router remembers the replica
-	// of, and the routing keys that it keeps a cached share for.
+	// of, and the routing keys that it keeps a shared prefix for.
 	promptsKept = 1 << 16
 )
 
@@ -98,6 +98,8 @@ type promptLoad struct {
 	// the request, which is taken to hold it. Until then a request may be
 	// counted twice, and is never missed.
 	charged map[*PromptWork]promptCharge
+	// forwarded is the tokens of the requests in charged.
+	forwarded float64
 	// reported is the engine's figure at the last sample of its metrics
 	// page and holds the requests that it ran and queued then. sampledAt is
 	// when the router asked for the page. reports is false when the page
@@ -114,6 +116,7 @@ func (l *promptLoad) charge(w *PromptWork, tokens float64, now time.Time) {
 	if l.charged == nil {
 		l.charged = map[*PromptWork]promptCharge{}
 	}
+	l.forwarded += tokens - l.charged[w].tokens
 	l.charged[w] = promptCharge{tokens: tokens, at: now}
 }
 
@@ -121,6 +124,7 @@ func (l *promptLoad) charge(w *PromptWork, tokens float64, now time.Time) {
 func (l *promptLoad) release(w *PromptWork) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.forwarded -= l.charged[w].tokens
 	delete(l.charged, w)
 }
 
@@ -134,25 +138,18 @@ func (l *promptLoad) record(counts requestCounts, asked time.Time) {
 	l.sampledAt = asked
 	for w, charge := range l.charged {
 		if asked.Sub(charge.at) >= promptChargeHold {
+			l.forwarded -= charge.tokens
 			delete(l.charged, w)
 		}
 	}
 }
 
-// forwarded is the tokens of the requests that the router counts beside the
+// counted is the tokens of the requests that the router counts beside the
 // engine's figure.
-func (l *promptLoad) forwarded() float64 {
+func (l *promptLoad) counted() float64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.forwardedLocked()
-}
-
-func (l *promptLoad) forwardedLocked() float64 {
-	var tokens float64
-	for _, charge := range l.charged {
-		tokens += charge.tokens
-	}
-	return tokens
+	return l.forwarded
 }
 
 // pending returns the prompt tokens that the replica has still to compute
@@ -167,7 +164,7 @@ func (l *promptLoad) pending(now time.Time) (tokens, holds float64, unusable str
 	case !l.reports:
 		return 0, 0, promptWorkUnreported
 	}
-	return l.reported + l.forwardedLocked(), l.holds, ""
+	return l.reported + l.forwarded, l.holds, ""
 }
 
 // recent keeps a value for each of the limit keys that were written last.
@@ -237,34 +234,35 @@ type promptTurnKey struct {
 // promptMemory is what the router remembers to estimate what a request has
 // cached and where. turns holds the latest keyed requests that it forwarded,
 // each by its whole prompt, to tell the request that another continues.
-// shares holds, for a routing key, a moving mean of the part of the prompt
-// that the key's first replica had cached for the requests that continued
-// none. Each holds limit entries, of this router's requests alone, and is
-// lost when the router stops. Nothing in them leaves the process.
+// prefixes holds, for a routing key, the key's shared prefix: a moving mean
+// of the prompt tokens that the replicas the key is spread over had cached
+// for the requests that opened a conversation. Each holds limit entries, of
+// this router's requests alone, and is lost when the router stops. Nothing
+// in them leaves the process.
 type promptMemory struct {
-	mu     sync.Mutex
-	turns  *recent[promptTurnKey, promptTurn]
-	shares *recent[promptKey, float64]
+	mu       sync.Mutex
+	turns    *recent[promptTurnKey, promptTurn]
+	prefixes *recent[promptKey, float64]
 }
 
 func newPromptMemory(limit int) *promptMemory {
-	return &promptMemory{turns: newRecent[promptTurnKey, promptTurn](limit), shares: newRecent[promptKey, float64](limit)}
+	return &promptMemory{turns: newRecent[promptTurnKey, promptTurn](limit), prefixes: newRecent[promptKey, float64](limit)}
 }
 
 // recall returns the request that req continues, the one whose whole prompt
-// is the longest start of req's prompt, and the cached share of req's
+// is the longest start of req's prompt, and the shared prefix of req's
 // routing key, 0 before the first response that tells it.
-func (m *promptMemory) recall(model string, req *cacheroute.Request) (continues promptTurnKey, last promptTurn, continued bool, share float64) {
+func (m *promptMemory) recall(model string, req *cacheroute.Request) (continues promptTurnKey, last promptTurn, continued bool, prefix float64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	share, _ = m.shares.get(promptKey{model, req.Key})
+	prefix, _ = m.prefixes.get(promptKey{model, req.Key})
 	for _, turn := range slices.Backward(req.Turns) {
 		key := promptTurnKey{promptKey{model, req.Key}, turn}
 		if last, continued = m.turns.get(key); continued {
-			return key, last, true, share
+			return key, last, true, prefix
 		}
 	}
-	return promptTurnKey{}, promptTurn{}, false, share
+	return promptTurnKey{}, promptTurn{}, false, prefix
 }
 
 // forwarded records a request under key, in place of the one that it
@@ -276,14 +274,15 @@ func (m *promptMemory) forwarded(key, continues promptTurnKey, turn promptTurn) 
 	m.turns.put(key, turn)
 }
 
-// learned takes the cached share of one response into the mean of key.
-func (m *promptMemory) learned(key promptKey, share float64) {
+// learned takes the cached tokens of one response into the shared prefix
+// of key.
+func (m *promptMemory) learned(key promptKey, cached float64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if mean, known := m.shares.get(key); known {
-		share = (1-cachedShareWeight)*mean + cachedShareWeight*share
+	if mean, known := m.prefixes.get(key); known {
+		cached = (1-sharedPrefixWeight)*mean + sharedPrefixWeight*cached
 	}
-	m.shares.put(key, share)
+	m.prefixes.put(key, cached)
 }
 
 // PromptWork places one request by prompt work. A nil PromptWork is of a
@@ -299,18 +298,18 @@ type PromptWork struct {
 	last      promptTurn
 	continues promptTurnKey
 	continued bool
-	// home is the replica that the request's key ranks first, "" for a
-	// request without a cache-route decision, and share the part of the
-	// prompt that home is taken to have cached for a request of the key
-	// that continues none.
-	home  string
-	share float64
+	// spread is the replicas that the request's key is spread over, the
+	// one it ranks first in front, none for a request without a cache-route
+	// decision. prefix is the key's shared prefix: the prompt tokens that
+	// such a replica is taken to have cached for any request of the key.
+	spread []string
+	prefix float64
 	// heavy is set when the request has at least heavyPromptTokens to
 	// compute on every replica that it may go to.
 	heavy bool
 	// enclave is the replica that the request is sent to and outcome how
 	// that was decided. charged is set while the request counts as prompt
-	// work of enclave, and learns when its usage tells the cached share of
+	// work of enclave, and learns when its usage tells the shared prefix of
 	// its key.
 	enclave *Enclave
 	outcome string
@@ -335,23 +334,33 @@ func (em *EnclaveManager) PromptWork(model string, req *cacheroute.Request, d *c
 	if req.Outcome != cacheroute.OutcomeKeyed {
 		return w
 	}
-	w.continues, w.last, w.continued, w.share = em.prompts.recall(model, req)
+	w.continues, w.last, w.continued, w.prefix = em.prompts.recall(model, req)
 	if d != nil {
-		w.home = d.Home()
+		w.spread = d.Spread()
 	}
 	return w
 }
 
 // own is the prompt tokens that the request is taken to have to compute on
-// host: what its prompt grew by on the replica that the request it continues
-// went to, the part that the key's first replica is not taken to have cached
-// on that replica, and its whole prompt on any other.
+// host:
+//
+//   - on the replica that served the request it continues, what its prompt
+//     grew by;
+//   - for a later turn that continues no request the router remembers, on
+//     the replica that its key ranks first, what follows the model's last
+//     answer in its prompt: its earlier turns are taken to be cached there,
+//     where the cache route sends them while load allows;
+//   - on any other replica that its key is spread over, its prompt without
+//     the key's shared prefix;
+//   - its whole prompt on every other replica.
 func (w *PromptWork) own(host string) float64 {
 	switch {
 	case w.continued && host == w.last.host:
 		return max(w.tokens-w.last.tokens, leastPromptWork)
-	case w.home != "" && host == w.home:
-		return max(math.Floor(w.tokens*(1-w.share)), leastPromptWork)
+	case !w.continued && w.req.Later && len(w.spread) > 0 && host == w.spread[0]:
+		return min(max(float64(w.req.NewTokens), leastPromptWork), w.tokens)
+	case slices.Contains(w.spread, host):
+		return max(math.Floor(w.tokens-w.prefix), leastPromptWork)
 	}
 	return w.tokens
 }
@@ -449,7 +458,7 @@ func (w *PromptWork) charge(e *Enclave) {
 	}
 	w.release()
 	w.enclave = e
-	w.learns = w.home != "" && !w.continued && e.host == w.home
+	w.learns = !w.continued && !w.req.Later && slices.Contains(w.spread, e.host)
 	if e.metrics != nil {
 		e.metrics.prompts.charge(w, w.own(e.host), time.Now())
 		w.charged = true
@@ -515,9 +524,11 @@ func (w *PromptWork) remember(host string) {
 	w.memory.forwarded(whole, w.continues, promptTurn{tokens: w.tokens, host: host})
 }
 
-// learn takes the usage of the request's response into the cached share of
-// its routing key, when the request continued no other and was served by the
-// key's first replica: what that replica had cached of such a prompt.
+// learn takes the usage of the request's response into the shared prefix of
+// its routing key, when the request opened a conversation on a replica that
+// the key is spread over: what such a replica had cached of a prompt that
+// shares only the key. The cached tokens are taken in the measure of the
+// router's own estimate of the prompt, which own subtracts them from.
 func (w *PromptWork) learn(usage *tokencount.Usage) {
 	if w == nil || !w.learns || usage.PromptTokens <= 0 {
 		return
@@ -526,7 +537,7 @@ func (w *PromptWork) learn(usage *tokencount.Usage) {
 	if !known {
 		return
 	}
-	w.memory.learned(promptKey{w.model, w.req.Key}, float64(cached)/float64(usage.PromptTokens))
+	w.memory.learned(promptKey{w.model, w.req.Key}, w.tokens*float64(cached)/float64(usage.PromptTokens))
 }
 
 type promptWorkKey struct{}

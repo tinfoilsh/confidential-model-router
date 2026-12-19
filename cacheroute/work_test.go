@@ -44,15 +44,15 @@ func TestARequestIsReadForPromptWorkOnlyWhenItsModelPlacesByIt(t *testing.T) {
 	body := chat(message("system", strings.Repeat("s", 3000)), message("user", strings.Repeat("u", 3000)), message("assistant", "a"))
 
 	plain := ExtractRequest(body, "/v1/chat/completions", testSalt, SettingsFrom(&config.CacheRouteConfig{Mode: "enforced"}))
-	if plain.Outcome != OutcomeKeyed || plain.PromptTokens != 0 || plain.Turns != nil {
-		t.Fatalf("without the setting: outcome %s, tokens %d, turns %v", plain.Outcome, plain.PromptTokens, plain.Turns)
+	if plain.Outcome != OutcomeKeyed || plain.PromptTokens != 0 || plain.Turns != nil || plain.Later || plain.NewTokens != 0 {
+		t.Fatalf("without the setting: outcome %s, tokens %d, turns %v, later %t, new tokens %d", plain.Outcome, plain.PromptTokens, plain.Turns, plain.Later, plain.NewTokens)
 	}
 
 	placed := ExtractRequest(body, "/v1/chat/completions", testSalt, workSettings())
 	// The bytes of the three messages' contents, roles and member names,
 	// 3017 + 3015 + 21, at four bytes a token.
-	if placed.PromptTokens != 1513 || len(placed.Turns) != 3 {
-		t.Fatalf("with the setting: tokens %d, turns %v", placed.PromptTokens, placed.Turns)
+	if placed.PromptTokens != 1513 || len(placed.Turns) != 3 || !placed.Later || placed.NewTokens != 0 {
+		t.Fatalf("with the setting: tokens %d, turns %v, later %t, new tokens %d", placed.PromptTokens, placed.Turns, placed.Later, placed.NewTokens)
 	}
 	if placed.Key != plain.Key || placed.PromptBytes != plain.PromptBytes {
 		t.Fatal("the setting changed the routing key or the prompt size")
@@ -61,8 +61,8 @@ func TestARequestIsReadForPromptWorkOnlyWhenItsModelPlacesByIt(t *testing.T) {
 	// A request without a salt has no caller to keep its prompts apart by:
 	// its tokens are estimated and nothing else is kept of it.
 	unkeyed := ExtractRequest(body, "/v1/chat/completions", "", workSettings())
-	if unkeyed.Outcome != OutcomeNoSalt || unkeyed.PromptTokens != 1513 || unkeyed.Turns != nil {
-		t.Fatalf("no salt: outcome %s, tokens %d, turns %v", unkeyed.Outcome, unkeyed.PromptTokens, unkeyed.Turns)
+	if unkeyed.Outcome != OutcomeNoSalt || unkeyed.PromptTokens != 1513 || unkeyed.Turns != nil || unkeyed.Later || unkeyed.NewTokens != 0 {
+		t.Fatalf("no salt: outcome %s, tokens %d, turns %v, later %t, new tokens %d", unkeyed.Outcome, unkeyed.PromptTokens, unkeyed.Turns, unkeyed.Later, unkeyed.NewTokens)
 	}
 }
 
@@ -71,7 +71,7 @@ func TestMediaDoesNotCountAsPromptText(t *testing.T) {
 	image := map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64," + strings.Repeat("A", 1<<20)}}
 	audio := map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": strings.Repeat("B", 1<<20), "format": "wav"}}
 
-	tokens, _ := promptWork(chat(message("user", []any{text, image, audio})), "/v1/chat/completions")
+	tokens := readPrompt(chat(message("user", []any{text, image, audio})), "/v1/chat/completions").tokens
 	// The text part is 4012 bytes with its member names, the two media
 	// parts 13 and 15 for their types, the message 15.
 	if tokens != 1013 {
@@ -88,7 +88,7 @@ func TestAPromptThatExtendsAnotherHasItsLastTurn(t *testing.T) {
 	}
 	whole := func(body map[string]any, path string) uint64 {
 		t.Helper()
-		_, turns := promptWork(body, path)
+		turns := readPrompt(body, path).turns
 		if len(turns) == 0 {
 			t.Fatal("no turns")
 		}
@@ -96,7 +96,7 @@ func TestAPromptThatExtendsAnotherHasItsLastTurn(t *testing.T) {
 	}
 	earlier := whole(withTools(chat(system, first)), "/v1/chat/completions")
 
-	_, turns := promptWork(withTools(chat(system, first, message("assistant", "an answer"), message("user", "second question"))), "/v1/chat/completions")
+	turns := readPrompt(withTools(chat(system, first, message("assistant", "an answer"), message("user", "second question"))), "/v1/chat/completions").turns
 	if len(turns) != 4 || turns[1] != earlier {
 		t.Fatalf("turns %v do not hold the earlier prompt %d as their second", turns, earlier)
 	}
@@ -148,11 +148,11 @@ func TestOnlyTheLatestMessagesAreTurns(t *testing.T) {
 	for i := range promptTurnsCap + 6 {
 		messages = append(messages, message("user", strings.Repeat("m", i+1)))
 	}
-	_, turns := promptWork(chat(messages...), "/v1/chat/completions")
+	turns := readPrompt(chat(messages...), "/v1/chat/completions").turns
 	if len(turns) != promptTurnsCap {
 		t.Fatalf("%d turns", len(turns))
 	}
-	_, shorter := promptWork(chat(messages[:len(messages)-1]...), "/v1/chat/completions")
+	shorter := readPrompt(chat(messages[:len(messages)-1]...), "/v1/chat/completions").turns
 	if turns[len(turns)-2] != shorter[len(shorter)-1] {
 		t.Error("the turn before the last is not the prompt without its last message")
 	}
@@ -166,18 +166,46 @@ func TestPromptWorkReadsEachEndpointsPrompt(t *testing.T) {
 			map[string]any{"type": "function_call", "call_id": "c", "name": "f", "arguments": "{}"},
 		},
 	}
-	tokens, turns := promptWork(responses, "/v1/responses")
+	read := readPrompt(responses, "/v1/responses")
 	// 400 bytes for the instructions, 415 for the message, 41 for the call.
-	if tokens != 214 || len(turns) != 2 {
-		t.Fatalf("responses: tokens %d, turns %v", tokens, turns)
+	if read.tokens != 214 || len(read.turns) != 2 {
+		t.Fatalf("responses: tokens %d, turns %v", read.tokens, read.turns)
 	}
 	other := map[string]any{"instructions": strings.Repeat("j", 400), "input": responses["input"]}
-	if _, otherTurns := promptWork(other, "/v1/responses"); otherTurns[1] == turns[1] {
+	if otherTurns := readPrompt(other, "/v1/responses").turns; otherTurns[1] == read.turns[1] {
 		t.Error("responses: other instructions hash as the same prompt")
 	}
 
-	tokens, turns = promptWork(map[string]any{"prompt": strings.Repeat("p", 800)}, "/v1/completions")
-	if tokens != 200 || len(turns) != 1 {
-		t.Fatalf("completions: tokens %d, turns %v", tokens, turns)
+	read = readPrompt(map[string]any{"prompt": strings.Repeat("p", 800)}, "/v1/completions")
+	if read.tokens != 200 || len(read.turns) != 1 || read.later {
+		t.Fatalf("completions: tokens %d, turns %v, later %t", read.tokens, read.turns, read.later)
+	}
+}
+
+func TestALaterTurnIsToldByAnAnswerOfTheModel(t *testing.T) {
+	question, answer := message("user", strings.Repeat("q", 400)), message("assistant", strings.Repeat("a", 400))
+	// A message of 400 bytes is 415 with its role and member names, a tool
+	// result of 800 bytes 815.
+	result := message("tool", strings.Repeat("r", 800))
+	for _, tc := range []struct {
+		name, path string
+		body       map[string]any
+		later      bool
+		newTokens  int
+	}{
+		{"a first turn", "/v1/chat/completions", chat(message("system", "be brief"), question), false, 0},
+		{"a turn after an answer", "/v1/chat/completions", chat(question, answer, question), true, 103},
+		{"a tool result after a call", "/v1/chat/completions", chat(question, answer, question, message("assistant", nil), result), true, 203},
+		{"an answer last", "/v1/chat/completions", chat(question, answer), true, 0},
+		{"a Responses input with an assistant message", "/v1/responses", map[string]any{"input": []any{question, answer, question}}, true, 103},
+		{"a Responses input with a function call", "/v1/responses", map[string]any{"input": []any{question, map[string]any{"type": "function_call", "call_id": "c", "name": "f", "arguments": "{}"}, question, question}}, true, 207},
+		{"a Responses input with a reasoning item", "/v1/responses", map[string]any{"input": []any{question, map[string]any{"type": "reasoning", "summary": []any{}}, question}}, true, 103},
+		{"a Responses input of one text", "/v1/responses", map[string]any{"input": "assistant"}, false, 0},
+		{"a completion prompt", "/v1/completions", map[string]any{"prompt": "assistant: " + strings.Repeat("p", 400)}, false, 0},
+	} {
+		read := readPrompt(tc.body, tc.path)
+		if read.later != tc.later || tc.later && read.newTokens != tc.newTokens {
+			t.Errorf("%s: later %t with %d new tokens, want %t with %d", tc.name, read.later, read.newTokens, tc.later, tc.newTokens)
+		}
 	}
 }
