@@ -56,6 +56,11 @@ func currentSecret() string {
 // remains the correctness boundary.
 const prefixWindowCap = 1024
 
+// frameHeaderLen is the length prefix of each flattened leaf (see
+// appendFramed). A flattening that fills its window stops once no header and
+// byte fit, so it can end up to frameHeaderLen bytes short of the window.
+const frameHeaderLen = 4
+
 // conversationWindowCap bounds how much of the first user message feeds the
 // conversation key. The message's whole length is hashed beside the window,
 // so the cost of the key does not grow with the message.
@@ -267,9 +272,9 @@ func deriveKey(secret, salt, promptCacheKey string, tools, system, user any) Key
 // shared prefix anyway, and it separates conversations that share a key. The
 // message is flattened up to conversationWindowCap and hashed with the length
 // of the whole message. A request with neither has the set key alone. When
-// tools and system flatten to less than prefixWindowCap together, too little
-// is shared for a set: the conversation key is the request's one key, ranked
-// over the whole pool.
+// tools and system do not fill one window together, too little is shared for
+// a set: the conversation key is the request's one key, ranked over the whole
+// pool.
 func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (key Key, conversation *Key) {
 	toolsB, systemB := flattenValue(tools, prefixWindowCap), flattenValue(system, prefixWindowCap)
 	set := Key(cachesalt.Sum(setKeyDomainTag, secret, salt, string(toolsB), string(systemB)))
@@ -281,7 +286,7 @@ func deriveKeys(secret, salt, promptCacheKey string, tools, system, user any) (k
 		window, length = string(flattenValue(user, conversationWindowCap)), strconv.Itoa(valueLen(user))
 	}
 	named := Key(cachesalt.Sum(conversationKeyDomainTag, string(set[:]), promptCacheKey, window, length))
-	if len(toolsB)+len(systemB) < prefixWindowCap {
+	if len(toolsB)+len(systemB) < prefixWindowCap-frameHeaderLen {
 		return named, &named
 	}
 	return set, &named

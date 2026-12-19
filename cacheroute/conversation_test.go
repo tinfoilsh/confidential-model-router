@@ -89,6 +89,20 @@ func TestKeyByConversationDerivesASetKeyAndAConversationKey(t *testing.T) {
 	}
 }
 
+// TestToolsThatFillTheirWindowMakeASet gives a caller tool definitions that
+// fill their window as far as flattening can: it stops three bytes short,
+// where no further length prefix fits.
+func TestToolsThatFillTheirWindowMakeASet(t *testing.T) {
+	tools := []any{map[string]any{"type": "function", "function": map[string]any{"name": "f", "description": strings.Repeat("d", 990)}}}
+	if n := len(flattenValue(tools, prefixWindowCap)); n != prefixWindowCap-3 {
+		t.Fatalf("the fixture flattens to %d bytes, want %d", n, prefixWindowCap-3)
+	}
+	body := map[string]any{"tools": tools, "messages": []any{map[string]any{"role": "user", "content": strings.Repeat("u", 5000)}}}
+	if key, conversation := conversationKeys(t, body, "/v1/chat/completions"); conversation == (Key{}) || key == conversation {
+		t.Fatal("tools that fill their window must make a set, with the conversation key inside it")
+	}
+}
+
 // TestConversationKeyWindow pins what bounds the cost of the conversation
 // key: the first user message counts up to the window, and beyond it by its
 // length alone.
