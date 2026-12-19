@@ -3,6 +3,7 @@ package cacheroute
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -150,6 +151,106 @@ func TestLoadDemotionCountedAtLandingNotDecision(t *testing.T) {
 	s.ObserveLanding(model, req, d, d.Order[0], cfg)
 	if got := testutil.ToFloat64(counter); got != before+1 {
 		t.Fatalf("demotion not counted at landing: %v -> %v", before, got)
+	}
+}
+
+// loadedBy is the pool of replicas a, b and c with the in-flight counts load
+// names, zero for the others.
+func loadedBy(load map[string]int) Pool {
+	return Pool{Size: 3, Candidates: loaded("a", load["a"], "b", load["b"], "c", load["c"])}
+}
+
+func TestKeyStaysWhereTheLoadCapMovedIt(t *testing.T) {
+	s, clock, _ := newTestShadow(t)
+	model := "stay-" + t.Name()
+	cfg := Settings{Mode: ModeEnforced, Retention: DefaultRetention, SplitThresholdRPM: DefaultSplitThresholdRPM, MaxInflightDelta: 4, StayAfterMove: true}
+	req := &Request{Outcome: OutcomeKeyed, Key: testKey(42), PromptBytes: 512}
+	ranking := rankedHosts(req.Key, loadedBy(nil).Candidates)
+	home, second, third := ranking[0], ranking[1], ranking[2]
+	decide := func(load map[string]int) *Decision {
+		t.Helper()
+		d := s.Decide(model, req, loadedBy(load), cfg)
+		if d == nil {
+			t.Fatal("expected a decision")
+		}
+		return d
+	}
+	land := func(d *Decision) { s.ObserveLanding(model, req, d, d.Order[0], cfg) }
+
+	moving := decide(map[string]int{home: 9, second: 1})
+	if moving.Order[0] != third {
+		t.Fatalf("the cap must move the key to the least-loaded replica %s: %v", third, moving.Order)
+	}
+	if d := decide(nil); d.Order[0] != home {
+		t.Fatalf("a decision that did not land must move nothing: %v", d.Order)
+	}
+	land(moving)
+	returning := cfg
+	returning.StayAfterMove = false
+	if d := s.Decide(model, req, loadedBy(nil), returning); d.Order[0] != home {
+		t.Fatalf("a model whose keys do not stay must send the key home: %v", d.Order)
+	}
+
+	d := decide(nil)
+	if !slices.Equal(d.Order, []string{third, home, second}) {
+		t.Fatalf("the key must stay on %s with the rest of its ranking behind: %v", third, d.Order)
+	}
+	if d.home != home {
+		t.Fatalf("a move must not change the key's home: got %s, want %s", d.home, home)
+	}
+	if d.demoted {
+		t.Fatal("staying on the new replica is not a demotion")
+	}
+	land(d)
+
+	clock.advance(cfg.Retention / 2)
+	land(decide(nil))
+	clock.advance(cfg.Retention * 3 / 4)
+	if d := decide(nil); d.Order[0] != third {
+		t.Fatalf("each request on the new replica must keep the key there for another retention window: %v", d.Order)
+	}
+
+	d = decide(map[string]int{third: 9})
+	if d.Order[0] != home || !d.demoted {
+		t.Fatalf("the new replica over the cap, the key must leave it for the next replica of its ranking: %v demoted=%v", d.Order, d.demoted)
+	}
+	land(d)
+	land(decide(map[string]int{home: 9, third: 1}))
+	if d := decide(nil); d.Order[0] != second {
+		t.Fatalf("the latest move must be the one the key keeps: %v", d.Order)
+	}
+
+	clock.advance(cfg.Retention + time.Second)
+	if d := decide(nil); d.Order[0] != home {
+		t.Fatalf("past the retention window the new replica holds no cache and the key must go home: %v", d.Order)
+	}
+}
+
+func TestShadowPickStaysWhereTheLoadCapMovedIt(t *testing.T) {
+	s, _, _ := newTestShadow(t)
+	model := "stay-" + t.Name()
+	cfg := Settings{Mode: ModeShadow, Retention: DefaultRetention, SplitThresholdRPM: DefaultSplitThresholdRPM, MaxInflightDelta: 4, StayAfterMove: true}
+	req := &Request{Outcome: OutcomeKeyed, Key: testKey(42), PromptBytes: 512}
+	ranking := rankedHosts(req.Key, loadedBy(nil).Candidates)
+	home, second, third := ranking[0], ranking[1], ranking[2]
+	moved := counterDelta(t, PicksTotal, model, third, "1")
+	atHome := counterDelta(t, PicksTotal, model, home, "1")
+
+	// The random selector lands both requests on a replica the simulation
+	// does not pick, so only the simulated move can carry over.
+	s.Observe(model, req, loadedBy(map[string]int{home: 9, second: 1}), second, cfg)
+	s.Observe(model, req, loadedBy(nil), second, cfg)
+	if moved() != 2 || atHome() != 0 {
+		t.Fatalf("the simulated pick must stay on %s: %v picks there, %v at home", third, moved(), atHome())
+	}
+}
+
+func TestSettingsFromStayAfterMove(t *testing.T) {
+	if SettingsFrom(nil).StayAfterMove || SettingsFrom(&config.CacheRouteConfig{Mode: "enforced"}).StayAfterMove {
+		t.Fatal("keys must go back home unless the model says they stay")
+	}
+	if !SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", StayAfterMove: true}).StayAfterMove {
+		t.Fatal("stay_after_move must carry through")
 	}
 }
 
