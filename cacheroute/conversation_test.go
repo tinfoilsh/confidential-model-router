@@ -403,9 +403,8 @@ func TestConversationKeyUnderLoad(t *testing.T) {
 // TestSetHoldsItsSizeWhileItsRateDips moves a set's rate back and forth
 // across the split threshold, then leaves it low.
 func TestSetHoldsItsSizeWhileItsRateDips(t *testing.T) {
-	// A minute's rate over the split threshold, and one request more that
-	// lands in the set of two.
-	const burst = DefaultSplitThresholdRPM + 2
+	// A minute's rate over the split threshold.
+	const burst = DefaultSplitThresholdRPM + 1
 	s, clock, _ := newTestShadow(t)
 	model := "conversation-" + t.Name()
 	cfg := byConversation()
@@ -433,8 +432,13 @@ func TestSetHoldsItsSizeWhileItsRateDips(t *testing.T) {
 	if !strings.HasPrefix(grown, "2") {
 		t.Fatalf("a rate over the split threshold must grow the set to two at once: %s", grown)
 	}
-	if d := s.Decide(model, turn("1"), Pool{Size: 4, Candidates: hosts("a")}, cfg); d == nil || d.r != 1 {
+	// One replica is left for a moment: the set is clipped to it, and holds
+	// its size for the replicas' return.
+	alone := Pool{Size: 4, Candidates: hosts("a")}
+	if d := s.Decide(model, turn("1"), alone, cfg); d == nil || d.r != 1 {
 		t.Fatalf("a set must not hold more replicas than the pool has left: %+v", d)
+	} else {
+		s.ObserveLanding(model, turn("1"), d, "a", cfg)
 	}
 	oneKey := defaultSettings()
 	oneKey.Mode = ModeEnforced
@@ -464,6 +468,15 @@ func TestSetHoldsItsSizeWhileItsRateDips(t *testing.T) {
 	clock.advance(time.Minute)
 	if got := placement(); !strings.HasPrefix(got, "1") {
 		t.Fatalf("a rate low for %s must shrink the set to one: %s", setShrinkHold, got)
+	}
+
+	// A set of three runs out of its hold, then holds its next size of two.
+	land(2*DefaultSplitThresholdRPM + 1)
+	clock.advance(setShrinkHold + time.Minute)
+	land(burst)
+	clock.advance(90 * time.Second)
+	if got := placement(); !strings.HasPrefix(got, "2") {
+		t.Fatalf("a set that shrank must hold its next size as it held its first: %s", got)
 	}
 }
 

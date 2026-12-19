@@ -92,11 +92,15 @@ type entry struct {
 	curCount    int
 
 	// Last observed HRW home and replication factor, mirrored into
-	// Shadow.counts, and when the key's rate last asked for at least that
-	// factor.
-	home  string
-	r     int
-	rSeen time.Time
+	// Shadow.counts.
+	home string
+	r    int
+
+	// held is the size the key's set holds under conversation keys, before
+	// the replicas available clip it, and heldSeen when the key's rate last
+	// asked for at least that size (see setSize).
+	held     int
+	heldSeen time.Time
 
 	// moved is the replica the load cap last sent this key to, and
 	// movedSeen when the key was last routed there. Under StayAfterMove
@@ -424,8 +428,8 @@ func (s *Shadow) observeKeyed(model string, req *Request, candidates []Candidate
 	case routed == e.moved:
 		e.movedSeen = now
 	}
-	if replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(candidates)) >= res.r {
-		e.rSeen = now
+	if wanted := replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(candidates)); wanted >= e.held || now.Sub(e.heldSeen) >= setShrinkHold {
+		e.held, e.heldSeen = wanted, now
 	}
 	s.shiftCountLocked(model, e.home, e.r, home, res.r)
 	e.home, e.r = home, res.r
@@ -551,12 +555,12 @@ func (e *entry) peekRate(now time.Time) float64 {
 }
 
 // setSize returns the size of the key's set among n replicas at the given
-// request rate. Under conversation keys the set keeps its last size until the
-// rate has asked for less for setShrinkHold.
+// request rate. Under conversation keys the set keeps the size it holds until
+// the rate has asked for less for setShrinkHold.
 func (e *entry) setSize(rpm float64, n int, now time.Time, cfg Settings) int {
 	r := replicationFactor(rpm, cfg.SplitThresholdRPM, n)
-	if cfg.KeyByConversation && now.Sub(e.rSeen) < setShrinkHold {
-		r = max(r, min(e.r, n))
+	if cfg.KeyByConversation && now.Sub(e.heldSeen) < setShrinkHold {
+		r = max(r, min(e.held, n))
 	}
 	return r
 }
