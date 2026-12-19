@@ -19,6 +19,12 @@ const DefaultMaxKeys = 100_000
 // meant to tune.
 const retentionFactor = 4
 
+// setShrinkHold is how long a set's rate must ask for fewer replicas,
+// without interruption, before the set of a model that keys by conversation
+// shrinks. It grows at once. A rate near a split threshold would otherwise
+// move conversations to the extra replica and back.
+const setShrinkHold = 10 * time.Minute
+
 // sweepInterval and sweepChunk bound the background eviction of expired
 // entries. Stale warmth is also handled at touch time, so sweeping is a
 // memory bound, not a correctness one.
@@ -86,9 +92,11 @@ type entry struct {
 	curCount    int
 
 	// Last observed HRW home and replication factor, mirrored into
-	// Shadow.counts.
-	home string
-	r    int
+	// Shadow.counts, and when the key's rate last asked for at least that
+	// factor.
+	home  string
+	r     int
+	rSeen time.Time
 
 	// moved is the replica the load cap last sent this key to, and
 	// movedSeen when the key was last routed there. Under StayAfterMove
@@ -183,9 +191,8 @@ func (s *Shadow) Decide(model string, req *Request, pool Pool, cfg Settings) (d 
 	}
 	ranked := rank(req.Key, pool.Candidates)
 	home := ranked[0].Host
-	rpm, moved := s.peek(model, req.Key, cfg)
+	r, moved := s.peek(model, req.Key, len(ranked), cfg)
 	ranked = led(ranked, moved)
-	r := replicationFactor(rpm, cfg.SplitThresholdRPM, len(ranked))
 	// The demotion is metered at landing (see observe), not here: a request
 	// this decision routes can still be rejected before dispatch, and a
 	// demotion count without a landing would diverge from every other
@@ -304,17 +311,18 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 	}
 }
 
-// peek reads a key's current request rate and the replica that leads its
-// ranking after a move (see entry.movedTo), without recording an arrival.
-func (s *Shadow) peek(model string, key Key, cfg Settings) (rpm float64, moved string) {
+// peek reads the size of a key's set among n replicas at its current request
+// rate (see entry.setSize) and the replica that leads its ranking after a
+// move (see entry.movedTo), without recording an arrival.
+func (s *Shadow) peek(model string, key Key, n int, cfg Settings) (r int, moved string) {
 	tableKey := model + "\x00" + string(key[:])
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e := s.entries[tableKey]; e != nil {
 		now := s.now()
-		return e.peekRate(now), e.movedTo(now, cfg)
+		return e.setSize(e.peekRate(now), n, now, cfg), e.movedTo(now, cfg)
 	}
-	return 0, ""
+	return replicationFactor(0, cfg.SplitThresholdRPM, n), ""
 }
 
 // hostIn reports whether host is one of the candidates.
@@ -395,7 +403,7 @@ func (s *Shadow) observeKeyed(model string, req *Request, candidates []Candidate
 		ranked := rank(req.Key, candidates)
 		home = ranked[0].Host
 		ranked = led(ranked, e.movedTo(now, cfg))
-		res.r = replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(ranked))
+		res.r = e.setSize(res.rpm, len(ranked), now, cfg)
 		// The cap applies to the shadow pick too, so the simulated
 		// placement distribution (PicksTotal) shows what enforcement
 		// would actually do under the same settings.
@@ -407,6 +415,9 @@ func (s *Shadow) observeKeyed(model string, req *Request, candidates []Candidate
 		e.moved, e.movedSeen = routed, now
 	case routed == e.moved:
 		e.movedSeen = now
+	}
+	if replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(candidates)) >= res.r {
+		e.rSeen = now
 	}
 	s.shiftCountLocked(model, e.home, e.r, home, res.r)
 	e.home, e.r = home, res.r
@@ -529,6 +540,17 @@ func (e *entry) peekRate(now time.Time) float64 {
 	default:
 		return 0
 	}
+}
+
+// setSize returns the size of the key's set among n replicas at the given
+// request rate. Under conversation keys the set keeps its last size until the
+// rate has asked for less for setShrinkHold.
+func (e *entry) setSize(rpm float64, n int, now time.Time, cfg Settings) int {
+	r := replicationFactor(rpm, cfg.SplitThresholdRPM, n)
+	if cfg.KeyByConversation && now.Sub(e.rSeen) < setShrinkHold {
+		r = max(r, min(e.r, n))
+	}
+	return r
 }
 
 // movedTo returns the replica the load cap moved the key to, where the

@@ -3,8 +3,10 @@ package cacheroute
 import (
 	"encoding/hex"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tinfoilsh/confidential-model-router/cachesalt"
 	"github.com/tinfoilsh/confidential-model-router/config"
@@ -68,12 +70,36 @@ func TestKeyByConversationDerivesASetKeyAndAConversationKey(t *testing.T) {
 	}
 
 	namedSet, named := conversationKeys(t, withCacheKey(harnessBody("sys", "first conversation"), "k"), chat)
-	_, sameName := conversationKeys(t, withCacheKey(harnessBody("sys", "second conversation"), "k"), chat)
 	if namedSet != set {
 		t.Error("prompt_cache_key must not move the set key")
 	}
-	if named == first || named != sameName {
-		t.Error("prompt_cache_key must name the conversation in place of the first user message")
+	if named == first {
+		t.Error("prompt_cache_key must feed the conversation key")
+	}
+	if _, again := conversationKeys(t, withCacheKey(harnessBody("sys", "first conversation", "follow-up"), "k"), chat); again != named {
+		t.Error("one prompt_cache_key and one first user message must give one conversation key")
+	}
+	if _, other := conversationKeys(t, withCacheKey(harnessBody("sys", "second conversation"), "k"), chat); other == named {
+		t.Error("two first user messages under one prompt_cache_key must give two conversation keys")
+	}
+	noUser := withCacheKey(harnessBody("sys", ""), "k")
+	noUser["messages"] = noUser["messages"].([]any)[:1]
+	if _, alone := conversationKeys(t, noUser, chat); alone == (Key{}) || alone == named {
+		t.Error("a prompt_cache_key without a user message must still name a conversation, its own")
+	}
+}
+
+// TestToolsThatFillTheirWindowMakeASet gives a caller tool definitions that
+// fill their window as far as flattening can: it stops three bytes short,
+// where no further length prefix fits.
+func TestToolsThatFillTheirWindowMakeASet(t *testing.T) {
+	tools := []any{map[string]any{"type": "function", "function": map[string]any{"name": "f", "description": strings.Repeat("d", 990)}}}
+	if n := len(flattenValue(tools, prefixWindowCap)); n != prefixWindowCap-3 {
+		t.Fatalf("the fixture flattens to %d bytes, want %d", n, prefixWindowCap-3)
+	}
+	body := map[string]any{"tools": tools, "messages": []any{map[string]any{"role": "user", "content": strings.Repeat("u", 5000)}}}
+	if key, conversation := conversationKeys(t, body, "/v1/chat/completions"); conversation == (Key{}) || key == conversation {
+		t.Fatal("tools that fill their window must make a set, with the conversation key inside it")
 	}
 }
 
@@ -147,6 +173,8 @@ func TestDeriveKeysPinned(t *testing.T) {
 	// A system prompt that fills its window is shared by a set; its window
 	// holds a length and the bytes that fit after it.
 	shared := strings.Repeat("s", 2*prefixWindowCap)
+	systemOnly := withCacheKey(body(shared), "group-1")
+	systemOnly["messages"] = systemOnly["messages"].([]any)[:1]
 	set := Key(cachesalt.Sum(setKeyDomainTag, secret, testSalt, "", lp(shared[:prefixWindowCap-4])))
 	short := Key(cachesalt.Sum(setKeyDomainTag, secret, testSalt, "", lp("sys prompt")))
 	named := func(set Key, promptCacheKey, window, length string) Key {
@@ -165,7 +193,12 @@ func TestDeriveKeysPinned(t *testing.T) {
 			"2f35b9f6b6aeb7b5f5ff39f9311b79504bef926bece221accfa79b560a023329",
 		},
 		{
-			"prompt_cache_key", withCacheKey(body(shared), "group-1"), set, named(set, "group-1", "", ""),
+			"prompt_cache_key and first user message", withCacheKey(body(shared), "group-1"), set, named(set, "group-1", lp("user prompt"), "11"),
+			"2ea5a9495fa7f33308f2eb96cd99bca0132f32cb6e87822a70309dfd780f3f67",
+			"a7132e916ee096006c7854b29cbb6cef09e11db7ad0be422561e001f838f6903",
+		},
+		{
+			"prompt_cache_key alone", systemOnly, set, named(set, "group-1", "", ""),
 			"2ea5a9495fa7f33308f2eb96cd99bca0132f32cb6e87822a70309dfd780f3f67",
 			"b464da366a09b6c936cdb913ee66948b5cc2c731d5b2e0c4e1486283a6934179",
 		},
@@ -364,6 +397,73 @@ func TestConversationKeyUnderLoad(t *testing.T) {
 		if d := s.Decide("load-"+t.Name(), req, loadedBy(map[string]int{home: tt.moves}), cfg); d.Order[0] == home {
 			t.Errorf("%s: %d requests deeper than the least loaded replica, the conversation must move: %v", tt.name, tt.moves, d.Order)
 		}
+	}
+}
+
+// TestSetHoldsItsSizeWhileItsRateDips moves a set's rate back and forth
+// across the split threshold, then leaves it low.
+func TestSetHoldsItsSizeWhileItsRateDips(t *testing.T) {
+	// A minute's rate over the split threshold, and one request more that
+	// lands in the set of two.
+	const burst = DefaultSplitThresholdRPM + 2
+	s, clock, _ := newTestShadow(t)
+	model := "conversation-" + t.Name()
+	cfg := byConversation()
+	turn := func(conversation string) *Request {
+		return ExtractRequest(harnessBody("sys", conversation), "/v1/chat/completions", testSalt, cfg)
+	}
+	pool := Pool{Size: 4, Candidates: hosts("a", "b", "c", "d")}
+	land := func(requests int) {
+		for range requests {
+			s.ObserveLanding(model, turn("0"), s.Decide(model, turn("0"), pool, cfg), "a", cfg)
+		}
+	}
+	// placement is the set's size and the replica of each of eight conversations.
+	placement := func() string {
+		out := ""
+		for _, conversation := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
+			d := s.Decide(model, turn(conversation), pool, cfg)
+			out += strconv.Itoa(d.r) + d.Order[0] + " "
+		}
+		return out
+	}
+
+	land(burst)
+	grown := placement()
+	if !strings.HasPrefix(grown, "2") {
+		t.Fatalf("a rate over the split threshold must grow the set to two at once: %s", grown)
+	}
+	if d := s.Decide(model, turn("1"), Pool{Size: 4, Candidates: hosts("a")}, cfg); d == nil || d.r != 1 {
+		t.Fatalf("a set must not hold more replicas than the pool has left: %+v", d)
+	}
+	oneKey := defaultSettings()
+	oneKey.Mode = ModeEnforced
+	for range burst {
+		s.ObserveLanding(model, keyedRequest(t, "one key", 100), s.Decide(model, keyedRequest(t, "one key", 100), pool, oneKey), "a", oneKey)
+	}
+	for range 3 {
+		clock.advance(90 * time.Second)
+		if d := s.Decide(model, keyedRequest(t, "one key", 100), pool, oneKey); d.r != 1 {
+			t.Fatalf("a model with one key must shrink a key's set with its rate, at once: %d replicas", d.r)
+		}
+		if got := placement(); got != grown {
+			t.Fatalf("a rate that dips under the threshold must keep the set and every conversation's replica: %s, want %s", got, grown)
+		}
+		land(burst)
+		if got := placement(); got != grown {
+			t.Fatalf("a rate back over the threshold must keep the set and every conversation's replica: %s, want %s", got, grown)
+		}
+	}
+	for low := time.Minute; low < setShrinkHold; low += time.Minute {
+		clock.advance(time.Minute)
+		land(1)
+	}
+	if got := placement(); got != grown {
+		t.Fatalf("the set must hold its size until its rate has been low for %s: %s, want %s", setShrinkHold, got, grown)
+	}
+	clock.advance(time.Minute)
+	if got := placement(); !strings.HasPrefix(got, "1") {
+		t.Fatalf("a rate low for %s must shrink the set to one: %s", setShrinkHold, got)
 	}
 }
 

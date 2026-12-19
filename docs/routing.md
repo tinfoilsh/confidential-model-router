@@ -73,9 +73,13 @@ and in `enforced` mode alike:
 
 - The set key hashes tools and system prompt, 1,024 bytes each. The set is the
   first replicas of its rendezvous order, sized by the set's request rate
-  (`split_threshold_rpm`).
-- The conversation key hashes `prompt_cache_key` or, without one, the first
-  user message: its first 16 KiB and its length.
+  (`split_threshold_rpm`). It grows at once and shrinks only when the rate has
+  asked for fewer replicas for 10 minutes, so that a rate near a threshold
+  does not move conversations to the extra replica and back.
+- The conversation key hashes `prompt_cache_key` and the first user message
+  (its first 16 KiB and its length), each when present. A changed first
+  message invalidates what is cached after the shared prefix anyway, so
+  adding it costs no cache, and it separates conversations that share a key.
 
 A request takes the first replica of its set, in the conversation key's
 rendezvous order, that `max_inflight_delta` allows, so the turns of a
@@ -91,7 +95,7 @@ negative value still disables the cap.
   `previous_response_id`, which therefore does not follow the replica of the
   request that opened its conversation. The first 1,024 bytes of a
   completions prompt take the system prompt's place in the set key.
-- When tools and system prompt flatten to less than 1,024 bytes together,
+- When tools and system prompt do not fill a window of 1,024 bytes together,
   there is no set: the conversation key is the request's one key and ranks
   over the whole pool.
 - `stay_after_move` is ignored: a conversation's replica follows from its key.
