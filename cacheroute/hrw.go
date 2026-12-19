@@ -10,10 +10,14 @@ import (
 
 // Candidate is a replica the selector could pick: its stable enclave
 // hostname (the HRW identity, which must survive redeploys or keys re-home
-// on every release) and its live in-flight request count.
+// on every release) and its live in-flight request count. PendingTokens is
+// the prompt tokens it had still to compute at its last load sample, and
+// PendingKnown whether a fresh sample reported them.
 type Candidate struct {
-	Host     string
-	InFlight int
+	Host          string
+	InFlight      int
+	PendingTokens int
+	PendingKnown  bool
 }
 
 // Pool is a model's replica set at selection time. Size is the configured
@@ -133,10 +137,11 @@ func cappedPick(ranked []Candidate, r, delta int) (host string, demoted bool) {
 // pick chooses the request's replica among ranked, whose first r candidates
 // are its key's set. Without a conversation key it is cappedPick. With one,
 // it puts the set in the conversation key's rendezvous order, in place, and
-// takes the first candidate of ranked that is at most delta requests deeper
-// than the least loaded one: a replica of the set, else the next replica of
-// the set key's order, which demoted reports. A negative delta disables the
-// cap.
+// takes the first candidate of ranked within the load cap (see withinCap): a
+// replica of the set, else the next replica of the set key's order, which
+// demoted reports. When every candidate within the in-flight limit is over
+// the request's bound of pending prompt tokens, the one of them with the
+// least pending serves.
 func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted bool) {
 	if req.conversation == nil {
 		return cappedPick(ranked, r, delta)
@@ -146,6 +151,25 @@ func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted
 	if delta >= 0 {
 		limit = minInFlight(ranked) + delta
 	}
-	i := slices.IndexFunc(ranked, func(c Candidate) bool { return c.InFlight <= limit })
+	i := slices.IndexFunc(ranked, func(c Candidate) bool { return req.withinCap(c, limit) })
+	if i < 0 {
+		for j, c := range ranked {
+			if c.InFlight <= limit && (i < 0 || c.PendingTokens < ranked[i].PendingTokens) {
+				i = j
+			}
+		}
+	}
+	req.boundMoved = i != slices.IndexFunc(ranked, func(c Candidate) bool { return c.InFlight <= limit })
 	return ranked[i].Host, i >= r
+}
+
+// withinCap reports whether the load cap allows the candidate for the
+// request: its in-flight count is within limit and, when the request has a
+// bound and the replica a fresh figure of pending prompt tokens, that figure
+// is within the bound as well.
+func (req *Request) withinCap(c Candidate, limit int) bool {
+	if req.pendingBound > 0 && c.PendingKnown && c.PendingTokens > req.pendingBound {
+		return false
+	}
+	return c.InFlight <= limit
 }

@@ -290,6 +290,165 @@ func TestAdmissionHarnessKeysByConversation(t *testing.T) {
 	}
 }
 
+// writeSignals reports each body write the router makes to the client.
+type writeSignals struct {
+	*httptest.ResponseRecorder
+	wrote chan string
+}
+
+func (w *writeSignals) Write(b []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(b)
+	w.wrote <- string(b)
+	return n, err
+}
+
+// TestAdmissionHarnessCountsUnstartedPrompts follows the prompt work a
+// replica holds for one streamed request of 4,000 bytes: from its dispatch
+// to its first generated token, or to its end when it generates none.
+func TestAdmissionHarnessCountsUnstartedPrompts(t *testing.T) {
+	const promptTokens = 1000
+	cfg := fmt.Sprintf("models:\n  %s:\n    repo: org/test\n    enclaves: [replica-a, replica-b]\n    cache_route: {mode: shadow, key_by_conversation: true, max_pending_prompt_tokens: 1000}\n", admissionTestModel)
+	arrived, proceed := make(chan struct{}), make(chan struct{})
+	var failing atomic.Bool
+	em, handler := newAdmissionHarnessWithConfig(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"rate_limit":{"decision":"allowed","retry_after_seconds":0}}`)
+	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-proceed
+		if failing.Load() {
+			http.Error(w, "engine failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, token := range []string{"first", "second"} {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", token)
+			w.(http.Flusher).Flush()
+			<-proceed
+		}
+		io.WriteString(w, "data: [DONE]\n\n")
+	}), "", false, []byte(cfg))
+	// A failed check must not leave the backend waiting when its server closes.
+	t.Cleanup(func() { close(proceed) })
+	model, _ := em.GetModel(admissionTestModel)
+	replica := func() cacheroute.Candidate { return model.CacheRoutePool().Candidates[0] }
+	body := fmt.Sprintf(`{"model":"gpt-oss-120b","stream":true,"messages":[{"role":"user","content":%q}]}`, strings.Repeat("x", promptTokens*4))
+	dispatch := func() (*writeSignals, chan struct{}) {
+		t.Helper()
+		client := &writeSignals{httptest.NewRecorder(), make(chan string, 16)}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			handler.ServeHTTP(client, admissionRequest("/v1/chat/completions", body, "tk_test"))
+		}()
+		<-arrived
+		if got := replica().PendingTokens; got != promptTokens {
+			t.Fatalf("a dispatched request with no token yet counts for %d pending prompt tokens, want %d", got, promptTokens)
+		}
+		return client, done
+	}
+
+	failing.Store(true)
+	_, done := dispatch()
+	proceed <- struct{}{}
+	<-done
+	if got := replica().PendingTokens; got != 0 {
+		t.Fatalf("a request that ended without a token left %d pending prompt tokens", got)
+	}
+
+	failing.Store(false)
+	client, done := dispatch()
+	proceed <- struct{}{}
+	// The second token leaves the backend once the client has the first, so
+	// each comes in its own write, and the write that carries the second
+	// starts after that of the first, with its first-token hook, has returned.
+	for !strings.Contains(<-client.wrote, "first") {
+	}
+	proceed <- struct{}{}
+	for !strings.Contains(<-client.wrote, "second") {
+	}
+	if got := replica(); got.PendingTokens != 0 || got.InFlight != 1 {
+		t.Fatalf("after its first token an open stream must hold no pending prompt tokens: %d pending, %d in flight", got.PendingTokens, got.InFlight)
+	}
+	proceed <- struct{}{}
+	<-done
+	handler.client.refreshes.Wait()
+}
+
+// TestAdmissionHarnessBurstStaysWithinTheInFlightCap retries one request
+// after a 502, then holds six requests of one conversation in flight,
+// streamed and not, on a model of three replicas.
+func TestAdmissionHarnessBurstStaysWithinTheInFlightCap(t *testing.T) {
+	const requests, delta, promptTokens = 6, 1, 1000
+	previous := *cacheSaltEnabled
+	*cacheSaltEnabled = true
+	t.Cleanup(func() { *cacheSaltEnabled = previous })
+	cfg := fmt.Sprintf("models:\n  %s:\n    repo: org/test\n    enclaves: [replica-a, replica-b, replica-c]\n    cache_route: {mode: enforced, min_prompt_bytes: 1, key_by_conversation: true, max_inflight_delta: %d, max_pending_prompt_tokens: 1000}\n", admissionTestModel, delta)
+	arrived, release := make(chan struct{}), make(chan struct{})
+	var failing, held atomic.Bool
+	var model *manager.Model
+	load := func() (least, most, pending int) {
+		least = requests
+		for _, replica := range model.CacheRoutePool().Candidates {
+			least, most, pending = min(least, replica.InFlight), max(most, replica.InFlight), pending+replica.PendingTokens
+		}
+		return least, most, pending
+	}
+	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failing.CompareAndSwap(true, false) {
+			http.Error(w, "engine unavailable", http.StatusBadGateway)
+			return
+		}
+		if !held.Load() {
+			if _, _, pending := load(); pending != 0 {
+				t.Errorf("a request retried on another replica left %d pending prompt tokens on the one that failed", pending)
+			}
+		} else {
+			arrived <- struct{}{}
+			<-release
+		}
+		io.WriteString(w, `{}`)
+	})
+	em, handler := newAdmissionHarnessWithConfig(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"rate_limit":{"decision":"allowed","retry_after_seconds":0}}`)
+	}), backend, "", false, []byte(cfg))
+	addAdmissionBackend(t, em, admissionTestModel, backend)
+	addAdmissionBackend(t, em, admissionTestModel, backend)
+	model, _ = em.GetModel(admissionTestModel)
+	request := func(streamed bool) *http.Request {
+		body := fmt.Sprintf(`{"model":"gpt-oss-120b","stream":%t,"messages":[{"role":"user","content":%q}]}`, streamed, strings.Repeat("x", promptTokens*4))
+		return admissionRequest("/v1/chat/completions", body, "tk_test")
+	}
+
+	failing.Store(true)
+	retried := httptest.NewRecorder()
+	handler.ServeHTTP(retried, request(true))
+	if retried.Code != http.StatusOK || failing.Load() {
+		t.Fatalf("the request was not retried on another replica: HTTP %d", retried.Code)
+	}
+
+	held.Store(true)
+	releaseAll := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseAll)
+	var done sync.WaitGroup
+	for i := range requests {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			handler.ServeHTTP(httptest.NewRecorder(), request(i%2 == 0))
+		}()
+		<-arrived
+	}
+	if least, most, pending := load(); most-least > delta+1 || pending != requests*promptTokens {
+		t.Fatalf("%d requests in flight: replicas between %d and %d deep, want within %d of each other; %d pending prompt tokens, want %d for each request, streamed or not", requests, least, most, delta+1, pending, promptTokens)
+	}
+	releaseAll()
+	done.Wait()
+	if _, most, pending := load(); most != 0 || pending != 0 {
+		t.Fatalf("finished requests left %d in flight and %d pending prompt tokens", most, pending)
+	}
+	handler.client.refreshes.Wait()
+}
+
 func TestAdmissionHandlerUnknownModel(t *testing.T) {
 	const unknownModel = "unknown-model"
 	var admissions, backends atomic.Int64

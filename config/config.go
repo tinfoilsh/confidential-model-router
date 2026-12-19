@@ -42,6 +42,12 @@ type CacheRouteConfig struct {
 	// user message chooses the replica inside the set. Changing it re-homes
 	// every key of the model. See docs/routing.md.
 	KeyByConversation bool `yaml:"key_by_conversation,omitempty"`
+	// MaxPendingPromptTokens caps a replica by the prompt tokens it has
+	// still to compute instead of by its in-flight requests, for a model
+	// that keys by conversation: it is the most a replica may have pending
+	// and take a first turn, and a later turn adds its own prompt size.
+	// Omitted or zero keeps the in-flight cap alone. See docs/routing.md.
+	MaxPendingPromptTokens int `yaml:"max_pending_prompt_tokens,omitempty"`
 }
 
 // conversationInflightDelta is the load cap of a model that keys by

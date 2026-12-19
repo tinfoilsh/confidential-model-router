@@ -66,6 +66,14 @@ const frameHeaderLen = 4
 // so the cost of the key does not grow with the message.
 const conversationWindowCap = 16 * prefixWindowCap
 
+// promptBytesPerToken converts a prompt's size in bytes to the tokens an
+// engine counts, for the prompt-work cap. maxPromptTokens is the largest
+// context served: one request counts for no more, however large its body.
+const (
+	promptBytesPerToken = 4
+	maxPromptTokens     = 1 << 20
+)
+
 const (
 	// DefaultRetention is the assumed KV-retention window: a replica that
 	// served a key within it is assumed still warm for that key.
@@ -113,6 +121,7 @@ type Settings struct {
 	MaxInflightDelta  int           // load cap on warm picks; negative = disabled
 	StayAfterMove     bool          // a key keeps the replica the load cap moved it to
 	KeyByConversation bool          // a set key and a conversation key instead of one key
+	MaxPendingTokens  int           // prompt-work cap on a first turn; zero = in-flight cap alone
 	Secret            string        // routing secret from SetSecret; "" when none installed
 }
 
@@ -144,6 +153,9 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	// A conversation's replica follows from its key, so no move is kept.
 	s.StayAfterMove = c.StayAfterMove && !c.KeyByConversation
 	s.KeyByConversation = c.KeyByConversation
+	if c.KeyByConversation && c.MaxPendingPromptTokens > 0 {
+		s.MaxPendingTokens = c.MaxPendingPromptTokens
+	}
 	return s
 }
 
@@ -189,6 +201,17 @@ type Request struct {
 	// inside the set of Key, when the model keys by conversation and the
 	// request names one. Nil otherwise.
 	conversation *Key
+	// pendingBound is the most prompt tokens a replica may have still to
+	// compute and be within the load cap for this request. Zero when the
+	// in-flight cap alone applies.
+	pendingBound int
+	// promptTokens estimates the prompt in engine tokens for a model that
+	// caps by prompt work: its text, at promptBytesPerToken, and at most
+	// maxPromptTokens.
+	promptTokens int
+	// boundMoved is set by pick when the bound gave the request another
+	// replica than the in-flight cap alone would have.
+	boundMoved bool
 
 	elapsed time.Duration // extraction cost, folded into ComputeSeconds
 }
@@ -212,6 +235,9 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 	promptCacheKey, _ := body["prompt_cache_key"].(string)
 	tools, system, user := promptFields(body, path)
 	req.PromptBytes = promptLen(body, path, tools)
+	if s.MaxPendingTokens > 0 {
+		req.promptTokens = min((req.PromptBytes+textDelta(promptHistory(body, path)))/promptBytesPerToken, maxPromptTokens)
+	}
 
 	switch {
 	case salt == "":
@@ -234,6 +260,13 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 			user = nil
 		}
 		req.Key, req.conversation = deriveKeys(s.Secret, salt, promptCacheKey, tools, system, user)
+		req.pendingBound = s.MaxPendingTokens
+		if s.MaxPendingTokens > 0 && laterTurn(body, path) {
+			// The replica the keys point to is taken to hold the prompt, so
+			// the request leaves it only when the wait there exceeds
+			// computing the whole prompt elsewhere.
+			req.pendingBound += req.promptTokens
+		}
 	default:
 		req.Outcome = OutcomeKeyed
 		req.Key = deriveKey(s.Secret, salt, promptCacheKey, tools, system, user)
@@ -319,6 +352,71 @@ func promptFields(body map[string]any, path string) (tools, system, user any) {
 		}
 	}
 	return tools, system, user
+}
+
+// PromptTokens estimates the request's prompt in engine tokens, zero for no
+// request and for a model that does not cap by prompt work.
+func (req *Request) PromptTokens() int {
+	if req == nil {
+		return 0
+	}
+	return req.promptTokens
+}
+
+// promptHistory returns the request's messages, or the input items of a
+// response request.
+func promptHistory(body map[string]any, path string) []any {
+	history := body["messages"]
+	if path == "/v1/responses" {
+		history = body["input"]
+	}
+	items, _ := history.([]any)
+	return items
+}
+
+// textDelta is what the text of the history adds to what promptLen counts:
+// the calls of tools and their output, which are not content, less the
+// content parts that carry no text (images, audio, files), whose bytes are
+// not the tokens an engine computes.
+func textDelta(history []any) int {
+	n := 0
+	for _, item := range history {
+		message, _ := item.(map[string]any)
+		n += valueLen(message["tool_calls"]) + valueLen(message["arguments"]) + textLen(message["output"])
+		n += textLen(message["content"]) - valueLen(message["content"])
+	}
+	return n
+}
+
+// textLen sums the text of a message content or of a tool output: the string
+// itself, or the text members of its parts.
+func textLen(v any) int {
+	parts, ok := v.([]any)
+	if !ok {
+		text, _ := v.(string)
+		return len(text)
+	}
+	n := 0
+	for _, part := range parts {
+		p, _ := part.(map[string]any)
+		n += valueLen(p["text"])
+	}
+	return n
+}
+
+// laterTurn reports whether the request continues a conversation. It stands
+// for "the replica the keys point to already holds this prompt's prefix",
+// which this router reads from the body: the history holds a message, a tool
+// call or reasoning of the model, or the request continues a stored
+// response. A caller that cannot read bodies needs its own form of the test.
+func laterTurn(body map[string]any, path string) bool {
+	if path == "/v1/responses" && body["previous_response_id"] != nil {
+		return true
+	}
+	return slices.ContainsFunc(promptHistory(body, path), func(item any) bool {
+		message, _ := item.(map[string]any)
+		return message["role"] == "assistant" || message["type"] == "function_call" || message["type"] == "reasoning"
+	})
 }
 
 // firstMessageContent returns the content of the first message whose role is

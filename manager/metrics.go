@@ -26,11 +26,18 @@ const defaultMetricsPollInterval = time.Second
 const (
 	waitingMetricName = "vllm:num_requests_waiting"
 	runningMetricName = "vllm:num_requests_running"
+	// pendingMetricName is the prompt tokens an engine has still to compute,
+	// in one series for its running requests and one for its queued ones.
+	pendingMetricName = "vllm:remaining_uncached_prefill_tokens"
 )
 
 type requestCounts struct {
 	waiting, running       float64
 	hasWaiting, hasRunning bool
+	// pending sums the series of pendingMetricName; hasPending is false when
+	// the engine exports none or one of them is not a valid count.
+	pending    float64
+	hasPending bool
 }
 
 func (s requestCounts) supports(cfg *config.OverloadConfig) bool {
@@ -65,7 +72,18 @@ type enclaveMetrics struct {
 	latestCounts    requestCounts
 	latestCollected time.Time
 	queueOverloads  map[queueMarks]bool
+	// charged sums the prompts of this router's requests that the backend's
+	// figure may not show yet, by how many of the polls that polls counts
+	// have completed since they were charged (see chargePrompt).
+	charged [chargePolls]int64
+	polls   uint64
 }
+
+// chargePolls is how many completed polls of a backend a prompt's charge
+// lasts at most. At the poll interval they must cover the upload of a large
+// body to the backend and the work the backend does before its engine queues
+// the request: no poll can show the request before that.
+const chargePolls = 4
 
 type queueMarks struct{ trip, clear int }
 
@@ -137,6 +155,7 @@ func (m *enclaveMetrics) configurePolicies(native *config.OverloadConfig, polici
 		m.latestCollected = time.Time{}
 		BackendQueueDepth.DeleteLabelValues(m.model, m.host)
 		BackendRunningRequests.DeleteLabelValues(m.model, m.host)
+		BackendPendingPromptTokens.DeleteLabelValues(m.model, m.host)
 	}
 	m.publishOverloadLocked(wasOverloaded)
 	return poll
@@ -226,6 +245,11 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 	}
 
 	m.updateLatest(counts, time.Now())
+	if pending, known := m.pendingPromptTokens(); known {
+		BackendPendingPromptTokens.WithLabelValues(m.model, m.host).Set(float64(pending))
+	} else {
+		BackendPendingPromptTokens.DeleteLabelValues(m.model, m.host)
+	}
 }
 
 func (m *enclaveMetrics) shutdown() {
@@ -276,6 +300,17 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 			*metric.present = true
 		}
 	}
+	// No overload tier reads the pending tokens, so a bad series leaves the
+	// figure unknown instead of failing the sample.
+	for _, sample := range families[pendingMetricName].GetMetric() {
+		value := sample.GetGauge().GetValue()
+		if sample.Gauge == nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+			counts.pending, counts.hasPending = 0, false
+			break
+		}
+		counts.pending += value
+		counts.hasPending = true
+	}
 	return counts, nil
 }
 
@@ -291,6 +326,9 @@ func (m *enclaveMetrics) updateLatest(counts requestCounts, ts time.Time) {
 	wasOverloaded := m.queueOverloadedLocked(m.nativePolicy)
 	m.latestCounts = counts
 	m.latestCollected = ts
+	m.polls++
+	copy(m.charged[1:], m.charged[:chargePolls-1])
+	m.charged[0] = 0
 	if counts.hasWaiting {
 		for marks, state := range m.queueOverloads {
 			m.queueOverloads[marks] = marks.overloaded(counts.waiting, state)
@@ -303,6 +341,37 @@ func (m *enclaveMetrics) latestSample() (requestCounts, time.Time) {
 	m.stateMu.RLock()
 	defer m.stateMu.RUnlock()
 	return m.latestCounts, m.latestCollected
+}
+
+// pendingPromptTokens returns the prompt tokens the backend had still to
+// compute at its latest sample plus those charged since, and whether a fresh
+// sample reported the figure.
+func (m *enclaveMetrics) pendingPromptTokens() (int, bool) {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	pending := int64(m.latestCounts.pending)
+	for _, tokens := range m.charged {
+		pending += tokens
+	}
+	return int(pending), m.latestCounts.hasPending && time.Since(m.latestCollected) <= sampleStalenessLimit
+}
+
+// chargePrompt counts a request's prompt tokens as pending work of the
+// backend until release is called or chargePolls polls have completed since
+// the charge, whichever comes first. The engine's figure does not hold a
+// request it has not queued yet, and it holds the request from then on.
+func (m *enclaveMetrics) chargePrompt(tokens int) (release func()) {
+	m.stateMu.Lock()
+	charged := m.polls
+	m.charged[0] += int64(tokens)
+	m.stateMu.Unlock()
+	return sync.OnceFunc(func() {
+		m.stateMu.Lock()
+		defer m.stateMu.Unlock()
+		if age := m.polls - charged; age < chargePolls {
+			m.charged[age] -= int64(tokens)
+		}
+	})
 }
 
 func (m *enclaveMetrics) queueOverloadedLocked(policy *config.OverloadConfig) bool {

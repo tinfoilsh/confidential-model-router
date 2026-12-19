@@ -567,3 +567,159 @@ func TestSettingsFromKeyByConversation(t *testing.T) {
 		t.Fatal("key_by_conversation must carry through")
 	}
 }
+
+// pendingBy is the pool of replicas a, b and c, each with a fresh figure of
+// the pending prompt tokens that tokens names, zero for the others.
+func pendingBy(tokens map[string]int) Pool {
+	pool := loadedBy(nil)
+	for i, c := range pool.Candidates {
+		pool.Candidates[i].PendingTokens, pool.Candidates[i].PendingKnown = tokens[c.Host], true
+	}
+	return pool
+}
+
+func TestPromptWorkCap(t *testing.T) {
+	const margin = 1000
+	s, _, _ := newTestShadow(t)
+	model := "work-" + t.Name()
+	cfg := byConversation()
+	cfg.MaxPendingTokens = margin
+	first := ExtractRequest(harnessBody("sys", "conversation"), "/v1/chat/completions", testSalt, cfg)
+	later := ExtractRequest(harnessBody("sys", "conversation", "follow-up"), "/v1/chat/completions", testSalt, cfg)
+	own := later.PromptTokens()
+	order := s.Decide(model, first, pendingBy(nil), cfg).Order
+	home, next, last := order[0], order[1], order[2]
+	check := func(why string, req *Request, pool Pool, want string, demoted bool) {
+		t.Helper()
+		if d := s.Decide(model, req, pool, cfg); d.Order[0] != want || d.demoted != demoted {
+			t.Fatalf("%s: order %v demoted=%v, want %s first and demoted=%v", why, d.Order, d.demoted, want, demoted)
+		}
+	}
+
+	check("a first turn stays within the margin", first, pendingBy(map[string]int{home: margin}), home, false)
+	check("a first turn leaves beyond the margin", first, pendingBy(map[string]int{home: margin + 1}), next, true)
+	check("a later turn adds its own prompt to the margin", later, pendingBy(map[string]int{home: margin + own}), home, false)
+	check("a later turn leaves when the wait exceeds its own prompt", later, pendingBy(map[string]int{home: margin + own + 1}), next, true)
+	check("every replica over the bound, the least pending serves", first, pendingBy(map[string]int{home: 3000 * margin, next: 60 * margin, last: 500 * margin}), next, true)
+
+	// at is the pool with home's requests in flight and whether its figure
+	// is fresh. Nine requests in flight are over the in-flight cap of four.
+	at := func(inFlight int, fresh bool, tokens map[string]int) Pool {
+		pool := pendingBy(tokens)
+		i := slices.IndexFunc(pool.Candidates, func(c Candidate) bool { return c.Host == home })
+		pool.Candidates[i].InFlight, pool.Candidates[i].PendingKnown = inFlight, fresh
+		return pool
+	}
+	check("pending prompt tokens within the bound do not lift the in-flight cap", first, at(9, true, nil), next, true)
+	check("the least pending serves among the replicas within the in-flight cap", first, at(9, true, map[string]int{home: 2 * margin, next: 60 * margin, last: 500 * margin}), next, true)
+	check("a replica without a fresh figure keeps the in-flight cap", first, at(9, false, nil), next, true)
+	uncapped := cfg
+	uncapped.MaxInflightDelta = -1
+	if d := s.Decide(model, first, at(9, false, nil), uncapped); d.Order[0] != home {
+		t.Fatalf("a replica without a fresh figure has no cap when the in-flight cap is disabled: %v", d.Order)
+	}
+	check("a replica without a fresh figure ignores its last one", first, at(0, false, map[string]int{home: margin + 1}), home, false)
+
+	plain := ExtractRequest(map[string]any{"prompt": strings.Repeat("x", 5000)}, "/v1/completions", testSalt, cfg)
+	plainOrder := rankedHosts(plain.Key, loadedBy(nil).Candidates)
+	if d := s.Decide(model, plain, pendingBy(map[string]int{plainOrder[0]: margin + 1, plainOrder[1]: margin + 1}), cfg); !slices.Equal(d.Order, plainOrder) {
+		t.Fatalf("a request that names no conversation has the in-flight cap alone, and its key's order %v: %v", plainOrder, d.Order)
+	}
+
+	// The moves the bound causes are counted at landing, and only where the
+	// in-flight cap alone would have chosen another replica.
+	byBound := counterDelta(t, PromptBoundMovesTotal, model)
+	land := func(pool Pool) {
+		d := s.Decide(model, first, pool, cfg)
+		s.ObserveLanding(model, first, d, d.Order[0], cfg)
+	}
+	s.Decide(model, first, pendingBy(map[string]int{home: margin + 1}), cfg)
+	land(pendingBy(nil))
+	land(at(9, true, nil))
+	if byBound() != 0 {
+		t.Fatalf("%v moves counted for the bound: one decision without a landing, one request on its first replica, one moved by the in-flight cap", byBound())
+	}
+	land(pendingBy(map[string]int{home: margin + 1}))
+	if byBound() != 1 {
+		t.Fatalf("%v moves counted for a request the bound moved off its first replica, want 1", byBound())
+	}
+
+	shadow := cfg
+	shadow.Mode = ModeShadow
+	moved := counterDelta(t, LoadDemotionsTotal, model)
+	s.Observe(model, first, pendingBy(map[string]int{home: margin + 1}), last, shadow)
+	if moved() != 1 || byBound() != 2 {
+		t.Fatalf("the shadow simulation must count the move the prompt-work cap would make: %v demotions, %v moves by the bound", moved(), byBound())
+	}
+}
+
+func TestLaterTurn(t *testing.T) {
+	user := map[string]any{"role": "user", "content": "hello"}
+	for _, tt := range []struct {
+		name, path string
+		body       map[string]any
+		want       bool
+	}{
+		{"chat first turn", "/v1/chat/completions", map[string]any{"messages": []any{map[string]any{"role": "system", "content": "sys"}, user}}, false},
+		{"chat with a model message", "/v1/chat/completions", map[string]any{"messages": []any{user, map[string]any{"role": "assistant", "content": "answer"}, user}}, true},
+		{"responses text input", "/v1/responses", map[string]any{"input": "hello"}, false},
+		{"responses first turn", "/v1/responses", map[string]any{"input": []any{map[string]any{"role": "developer", "content": "sys"}, user}}, false},
+		{"responses with a tool call", "/v1/responses", map[string]any{"input": []any{user, map[string]any{"type": "function_call", "name": "f"}}}, true},
+		{"responses with reasoning", "/v1/responses", map[string]any{"input": []any{user, map[string]any{"type": "reasoning", "summary": []any{}}}}, true},
+		{"responses with an item of no known kind", "/v1/responses", map[string]any{"input": []any{user, map[string]any{"type": "input_image", "image_url": "u"}, "text"}}, false},
+		{"responses continuing a stored response", "/v1/responses", map[string]any{"input": []any{user}, "previous_response_id": "resp_1"}, true},
+		{"completions", "/v1/completions", map[string]any{"prompt": "hello"}, false},
+	} {
+		if got := laterTurn(tt.body, tt.path); got != tt.want {
+			t.Errorf("%s: later turn = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestPromptTokensCountText measures prompts the way the prompt-work cap
+// does: by their text, and no further than the largest context.
+func TestPromptTokensCountText(t *testing.T) {
+	cfg := byConversation()
+	cfg.MaxPendingTokens = 1000
+	text := func(kind string, n int) map[string]any {
+		return map[string]any{"type": kind, "text": strings.Repeat("t", n)}
+	}
+	image := "data:image/png;base64," + strings.Repeat("A", 4<<20)
+	user := func(parts ...any) []any { return []any{map[string]any{"role": "user", "content": parts}} }
+	for _, tt := range []struct {
+		name, path string
+		body       map[string]any
+		want       int
+	}{
+		{"text and a 4 MiB image", "/v1/chat/completions", map[string]any{"messages": user(text("text", 8000), map[string]any{"type": "image_url", "image_url": map[string]any{"url": image}})}, 2000},
+		{"response input with an image", "/v1/responses", map[string]any{"input": user(text("input_text", 8000), map[string]any{"type": "input_image", "image_url": image})}, 2000},
+		{"text beyond the largest context", "/v1/chat/completions", map[string]any{"messages": user(text("text", 8*maxPromptTokens))}, maxPromptTokens},
+		{"response input with a tool output", "/v1/responses", map[string]any{"input": append(user(text("input_text", 8000)),
+			map[string]any{"type": "function_call_output", "call_id": "c", "output": strings.Repeat("o", 8000)})}, 4000},
+		{"response input with a tool call", "/v1/responses", map[string]any{"input": append(user(text("input_text", 8000)),
+			map[string]any{"type": "function_call", "call_id": "c", "arguments": strings.Repeat("a", 4000)})}, 3000},
+		{"chat messages with a tool call", "/v1/chat/completions", map[string]any{"messages": append(user(text("text", 8000)),
+			map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"function": map[string]any{"arguments": strings.Repeat("a", 4000)}}}})}, 3000},
+		{"response input with a tool output in parts", "/v1/responses", map[string]any{"input": append(user(text("input_text", 8000)),
+			map[string]any{"type": "function_call_output", "call_id": "c", "output": []any{text("input_text", 4000), map[string]any{"type": "input_image", "image_url": image}}})}, 3000},
+	} {
+		if got := ExtractRequest(tt.body, tt.path, testSalt, cfg).PromptTokens(); got != tt.want {
+			t.Errorf("%s: the prompt counts for %d tokens, want %d", tt.name, got, tt.want)
+		}
+	}
+	if got := ExtractRequest(map[string]any{"messages": user(text("text", 8000))}, "/v1/chat/completions", testSalt, byConversation()).PromptTokens(); got != 0 {
+		t.Errorf("a model that does not cap by prompt work measures %d tokens, want none", got)
+	}
+	if got := (*Request)(nil).PromptTokens(); got != 0 {
+		t.Errorf("no request counts for %d tokens, want none", got)
+	}
+}
+
+func TestSettingsFromMaxPendingPromptTokens(t *testing.T) {
+	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", MaxPendingPromptTokens: 1000}).MaxPendingTokens; got != 0 {
+		t.Fatalf("a model with one key must keep the in-flight cap alone, got %d", got)
+	}
+	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: true, MaxPendingPromptTokens: 1000}).MaxPendingTokens; got != 1000 {
+		t.Fatalf("max_pending_prompt_tokens must carry through, got %d", got)
+	}
+}

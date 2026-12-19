@@ -99,6 +99,8 @@ type latencyWriter struct {
 	aborted    bool // ServeHTTP unwound by panic: the proxy aborted mid-stream
 
 	promptUsage *manager.PromptUsage // nil on tool-loop streams
+
+	onFirstToken func() // called at the first generated token; nil when nothing waits for it
 }
 
 func promptClass(uncached int, known bool) string {
@@ -247,6 +249,9 @@ func (lw *latencyWriter) observeFirstToken(now time.Time) {
 	lw.tokenSeen = true
 	lw.detector = nil
 	lw.firstToken = now.Sub(lw.arrival)
+	if lw.onFirstToken != nil {
+		lw.onFirstToken()
+	}
 	manager.FirstTokenSeconds.WithLabelValues(lw.model, lw.enclave, lw.pool, lw.class).
 		Observe(lw.firstToken.Seconds())
 }

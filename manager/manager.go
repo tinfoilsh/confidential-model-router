@@ -483,10 +483,7 @@ func (m *Model) CacheRoutePoolIn(allowed map[string]bool) cacheroute.Pool {
 		if enclave.cb != nil && !enclave.cb.Closed() {
 			continue
 		}
-		pool.Candidates = append(pool.Candidates, cacheroute.Candidate{
-			Host:     enclave.host,
-			InFlight: int(enclave.inflight.Load()),
-		})
+		pool.Candidates = append(pool.Candidates, enclave.cacheRouteCandidate())
 	}
 	if len(pool.Candidates) == 0 {
 		for _, enclave := range m.Enclaves {
@@ -496,13 +493,30 @@ func (m *Model) CacheRoutePoolIn(allowed map[string]bool) cacheroute.Pool {
 			if allowed != nil && !allowed[enclave.host] {
 				continue
 			}
-			pool.Candidates = append(pool.Candidates, cacheroute.Candidate{
-				Host:     enclave.host,
-				InFlight: int(enclave.inflight.Load()),
-			})
+			pool.Candidates = append(pool.Candidates, enclave.cacheRouteCandidate())
 		}
 	}
 	return pool
+}
+
+// cacheRouteCandidate snapshots the enclave's load for cache-aware routing.
+func (e *Enclave) cacheRouteCandidate() cacheroute.Candidate {
+	c := cacheroute.Candidate{Host: e.host, InFlight: int(e.inflight.Load())}
+	if e.metrics != nil {
+		c.PendingTokens, c.PendingKnown = e.metrics.pendingPromptTokens()
+	}
+	return c
+}
+
+// ChargePrompt counts a request's prompt tokens as pending work of the
+// enclave until the returned function is first called, at the request's
+// first generated token or when it leaves the enclave, and no longer than
+// the enclave's metrics take to show the request (see chargePrompt).
+func (e *Enclave) ChargePrompt(tokens int) (started func()) {
+	if tokens <= 0 || e.metrics == nil {
+		return func() {}
+	}
+	return e.metrics.chargePrompt(tokens)
 }
 
 // CacheRouteSettings returns the model's resolved cache-route settings.
@@ -838,6 +852,7 @@ func (e *Enclave) shutdown() {
 	}
 	BackendQueueDepth.DeleteLabelValues(e.modelName, e.host)
 	BackendRunningRequests.DeleteLabelValues(e.modelName, e.host)
+	BackendPendingPromptTokens.DeleteLabelValues(e.modelName, e.host)
 	BackendOverloaded.DeleteLabelValues(e.modelName, e.host)
 	CircuitBreakerState.DeleteLabelValues(e.modelName, e.host)
 }

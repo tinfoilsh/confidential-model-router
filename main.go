@@ -1071,7 +1071,14 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			writeError(w, manager.ErrModelUnavailable.WithMessage(manager.ErrMsgModelUnavailable, modelName))
 			return
 		}
-		releaseDispatch := sync.OnceFunc(enclave.ReleaseDispatch)
+		// The replica holds the request's prompt as pending work from its
+		// selection to the first generated token of a streamed response, or
+		// until the request ends or is retried on another replica.
+		promptStarted := enclave.ChargePrompt(cacheRouteReq.PromptTokens())
+		releaseDispatch := sync.OnceFunc(func() {
+			promptStarted()
+			enclave.ReleaseDispatch()
+		})
 		defer releaseDispatch()
 
 		// Meter landing pools on reserved models; poolSpill is only
@@ -1188,6 +1195,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		if isStreaming && latencyMetricPaths[r.URL.Path] {
 			lw = newLatencyWriter(w, requestStart, modelName, enclave.String(), poolLabel, admission.priorityClass())
 			lw.promptUsage = promptUsage
+			lw.onFirstToken = promptStarted
 			// finish must run via defer: a backend that dies mid-stream
 			// unwinds ServeHTTP with http.ErrAbortHandler, and that request
 			// must still be counted as failed-before-first-token. served

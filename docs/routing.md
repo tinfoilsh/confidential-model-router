@@ -112,3 +112,47 @@ reuse and repeat-interval series) then describe set keys, or conversation
 keys where there is no set; the others still count requests, and
 `router_cache_route_picks_total` shows where a `shadow` model's requests
 would go.
+
+## Load cap by prompt work
+
+`cache_route.max_pending_prompt_tokens`, for a model that keys by
+conversation, adds a second test to the load cap of a request that walks a
+conversation key's order: the prompt tokens the replica has still to compute,
+the engine's `vllm:remaining_uncached_prefill_tokens` summed over its running
+and queued requests at each metrics poll. The replica must be within
+`max_inflight_delta` as before and, for a first turn, whose history holds
+only the caller's messages, have no more pending tokens than the member's
+value. For a later turn the bound is that value plus the request's own
+prompt: a conversation leaves its replica only when the wait there exceeds
+computing its prompt again elsewhere. When every replica within the in-flight
+cap is over the bound, the one of them with the least pending serves. The
+bound decides the replica a request takes first; where it goes when a tier
+or a retry moves it on follows the in-flight cap alone.
+
+The engine does not count a request it has not queued yet, so the router adds
+to the figure the prompts of its own requests to the replica, only for the
+gap in which the engine cannot show them: from selection to the first
+generated token, the end of the request, or the fourth completed poll of that
+replica, whichever comes first. Four polls are 3 to 4 seconds at the nominal
+poll interval of one second, which covers the upload of a large body and the
+work before the engine queues the request. A request the engine has already
+queued is counted twice until then. A prompt counts at most 1,048,576 tokens,
+by its text at four bytes a token, tool calls and outputs included, without
+images, audio or files. The requests of the tool loop, and a request on the
+replica that retries it after another failed, are in the engine's figure
+alone.
+
+A replica without a figure from the last 15 seconds is judged by
+`max_inflight_delta` alone: an engine that does not export the gauge, a
+failed poll, or a model without an overload policy, since the policy is what
+starts the poll.
+
+`router_backend_pending_prompt_tokens{model,enclave}` is the figure the router
+uses for a replica, the engine's plus its own additions, as of the last
+completed poll of an engine that exports the gauge. A failed poll leaves the
+last value in place, while the router stops using a figure older than 15
+seconds.
+`router_cache_route_prompt_bound_moves_total{model}` counts the requests that
+the bound sent to another replica than the in-flight cap alone would have
+chosen; like the other cache-route counters it counts landed requests, and in
+`shadow` mode the pick the model would have made.
