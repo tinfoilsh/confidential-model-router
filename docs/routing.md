@@ -68,8 +68,10 @@ by the prompt tokens that its replicas have still to compute: a large
 uncached prompt where the least prompt work waits, a light request where it
 does not wait behind one. With `observe` the router computes each request's
 placement and counts it, and moves no request: each goes to the replica it
-has without the setting. The setting is off by default, any other value is
-off and logged as unrecognized, and older routers ignore it.
+has without the setting. With `enforce` each request goes to the replica it
+is placed on. The setting is off by default, and any other value is off and
+logged as unrecognized. A router released before the setting ignores it, and
+one released before `enforce` takes that value for an unrecognized one.
 
 ```yaml
 cache_route:
@@ -117,11 +119,13 @@ page answers slowly turns the setting off for its tier and pool.
 
 `router_prompt_work_placements_total{model,size,outcome}` counts the requests
 of such a pool: `kept` for those placed on the replica they have without the
-setting, `would_move` for those placed on another, `stale` and `unreported`
-for those that were not scored. Each request is scored against the load that
-the replicas have with no request moved, so the counts do not tell how the
-load would settle if requests followed their placement. What the router
-counts and remembers of a request is of the replica that served it.
+setting, `moved` for those placed on another and sent there, `would_move`
+for those placed on another under `observe`, `stale` and `unreported` for
+those that were not scored. Under `observe` each request is scored against
+the load that the replicas have with no request moved, so the counts do not
+tell how the load would settle if requests followed their placement. What
+the router counts and remembers of a request is of the replica that served
+it.
 `router_backend_pending_prompt_tokens{model,enclave}` is each replica's
 figure and `router_backend_prompt_work_reported{model,enclave}` whether it
 has one.
