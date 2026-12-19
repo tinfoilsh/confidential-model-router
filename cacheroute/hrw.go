@@ -129,3 +129,23 @@ func cappedPick(ranked []Candidate, r, delta int) (host string, demoted bool) {
 	}
 	return leastLoaded(ranked).Host, true
 }
+
+// pick chooses the request's replica among ranked, whose first r candidates
+// are its key's set. Without a conversation key it is cappedPick. With one,
+// it puts the set in the conversation key's rendezvous order, in place, and
+// takes the first candidate of ranked that is at most delta requests deeper
+// than the least loaded one: a replica of the set, else the next replica of
+// the set key's order, which demoted reports. A negative delta disables the
+// cap.
+func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted bool) {
+	if req.conversation == nil {
+		return cappedPick(ranked, r, delta)
+	}
+	copy(ranked, rank(*req.conversation, ranked[:r]))
+	limit := math.MaxInt
+	if delta >= 0 {
+		limit = minInFlight(ranked) + delta
+	}
+	i := slices.IndexFunc(ranked, func(c Candidate) bool { return c.InFlight <= limit })
+	return ranked[i].Host, i >= r
+}

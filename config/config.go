@@ -28,14 +28,39 @@ type CacheRouteConfig struct {
 	// MaxInflightDelta caps how much deeper in-flight a warm pick may be
 	// than the pool's least-loaded replica before the pick falls back to
 	// least-loaded routing. 0 is the strictest cap (warm only on a tie);
-	// omitted or negative disables the cap. A pointer so 0 and omitted
-	// stay distinguishable.
+	// negative disables the cap, and so does omitted unless the model keys
+	// by conversation (see InflightDelta). A pointer so 0 and omitted stay
+	// distinguishable.
 	MaxInflightDelta *int `yaml:"max_inflight_delta,omitempty"`
 	// StayAfterMove keeps a key on the replica the load cap moved it to,
 	// for as long as that replica stays within the cap and the key keeps
 	// arriving, instead of sending it back to its home. Each router
 	// instance remembers its own moves only.
 	StayAfterMove bool `yaml:"stay_after_move,omitempty"`
+	// KeyByConversation derives two keys instead of one: tools and system
+	// prompt choose a set of replicas, and prompt_cache_key or the first
+	// user message chooses the replica inside the set. Changing it re-homes
+	// every key of the model. See docs/routing.md.
+	KeyByConversation bool `yaml:"key_by_conversation,omitempty"`
+}
+
+// conversationInflightDelta is the load cap of a model that keys by
+// conversation and names none: without a cap, one busy conversation would
+// keep all its requests on one replica.
+const conversationInflightDelta = 2
+
+// InflightDelta returns the model's load cap on warm picks, negative when it
+// has none.
+func (c *CacheRouteConfig) InflightDelta() int {
+	switch {
+	case c == nil:
+		return -1
+	case c.MaxInflightDelta != nil:
+		return max(*c.MaxInflightDelta, -1)
+	case c.KeyByConversation:
+		return conversationInflightDelta
+	}
+	return -1
 }
 
 // ReservationConfig dedicates a subset of a model's enclaves to the listed

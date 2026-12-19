@@ -181,11 +181,8 @@ func (m *Model) pickTierLocked(order []string, candidates []*Enclave) *Enclave {
 			if enclave.host != host {
 				continue
 			}
-			if m.CacheRoute != nil && m.CacheRoute.MaxInflightDelta != nil {
-				cap := *m.CacheRoute.MaxInflightDelta
-				if cap >= 0 && enclave.inflight.Load()-least.inflight.Load() > int64(cap) {
-					return least
-				}
+			if cap := m.CacheRoute.InflightDelta(); cap >= 0 && enclave.inflight.Load()-least.inflight.Load() > int64(cap) {
+				return least
 			}
 			return enclave
 		}

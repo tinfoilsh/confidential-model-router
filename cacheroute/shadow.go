@@ -19,6 +19,14 @@ const DefaultMaxKeys = 100_000
 // meant to tune.
 const retentionFactor = 4
 
+// setShrinkHold is how long a set's rate must ask for fewer replicas,
+// without interruption, before the set of a model that keys by conversation
+// shrinks, to the largest size asked for in that time. It grows at once. A
+// rate near a split threshold would otherwise move conversations to the
+// extra replica and back. A hold without any request is no sign that fewer
+// replicas are wanted: the set keeps its size for another hold.
+const setShrinkHold = 10 * time.Minute
+
 // sweepInterval and sweepChunk bound the background eviction of expired
 // entries. Stale warmth is also handled at touch time, so sweeping is a
 // memory bound, not a correctness one.
@@ -90,6 +98,14 @@ type entry struct {
 	home string
 	r    int
 
+	// held is the size the key's set holds under conversation keys, before
+	// the replicas available clip it, heldSeen when its hold started, and
+	// asked the largest size the rate has asked for since, zero when no
+	// request came (see setSize).
+	held     int
+	heldSeen time.Time
+	asked    int
+
 	// moved is the replica the load cap last sent this key to, and
 	// movedSeen when the key was last routed there. Under StayAfterMove
 	// it leads the key's ranking for the retention window after that: its
@@ -153,7 +169,8 @@ type Decision struct {
 	// warm set is over the cap — the least-loaded candidate overall. Then
 	// the rest of the ranking, within-cap hosts before over-cap ones, so
 	// an unacceptable pick spills to the next-warmest host that the cap
-	// still allows.
+	// still allows. For a model that keys by conversation, the pick and the
+	// ranking are those of Request.pick.
 	Order []string
 
 	pool    Pool
@@ -182,14 +199,13 @@ func (s *Shadow) Decide(model string, req *Request, pool Pool, cfg Settings) (d 
 	}
 	ranked := rank(req.Key, pool.Candidates)
 	home := ranked[0].Host
-	rpm, moved := s.peek(model, req.Key, cfg)
+	r, moved := s.peek(model, req.Key, len(ranked), cfg)
 	ranked = led(ranked, moved)
-	r := replicationFactor(rpm, cfg.SplitThresholdRPM, len(ranked))
 	// The demotion is metered at landing (see observe), not here: a request
 	// this decision routes can still be rejected before dispatch, and a
 	// demotion count without a landing would diverge from every other
 	// cache-route series exactly during the overload windows it is read in.
-	pick, demoted := cappedPick(ranked, r, cfg.MaxInflightDelta)
+	pick, demoted := req.pick(ranked, r, cfg.MaxInflightDelta)
 	// Over-cap hosts sink below every within-cap one so overload spill from
 	// the pick falls through to the key's next warm *eligible* copy instead
 	// of re-concentrating on an already-deep replica.
@@ -270,7 +286,7 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 		return
 	}
 
-	res := s.observeKeyed(model, req.Key, pool.Candidates, actualHost, d, cfg)
+	res := s.observeKeyed(model, req, pool.Candidates, actualHost, d, cfg)
 
 	RequestsTotal.WithLabelValues(model, string(OutcomeKeyed)).Inc()
 	ReuseTotal.WithLabelValues(model, res.reuse).Inc()
@@ -311,17 +327,18 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 	}
 }
 
-// peek reads a key's current request rate and the replica that leads its
-// ranking after a move (see entry.movedTo), without recording an arrival.
-func (s *Shadow) peek(model string, key Key, cfg Settings) (rpm float64, moved string) {
+// peek reads the size of a key's set among n replicas at its current request
+// rate (see entry.setSize) and the replica that leads its ranking after a
+// move (see entry.movedTo), without recording an arrival.
+func (s *Shadow) peek(model string, key Key, n int, cfg Settings) (r int, moved string) {
 	tableKey := model + "\x00" + string(key[:])
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e := s.entries[tableKey]; e != nil {
 		now := s.now()
-		return e.peekRate(now), e.movedTo(now, cfg)
+		return e.setSize(e.peekRate(now), n, now, cfg), e.movedTo(now, cfg)
 	}
-	return 0, ""
+	return replicationFactor(0, cfg.SplitThresholdRPM, n), ""
 }
 
 // hostIn reports whether host is one of the candidates.
@@ -350,12 +367,12 @@ type keyedResult struct {
 // keyed request under a single lock acquisition. When d is non-nil the
 // dispatch was routed by that decision, so its home and replication factor
 // are recorded instead of re-deriving them.
-func (s *Shadow) observeKeyed(model string, key Key, candidates []Candidate, actualHost string, d *Decision, cfg Settings) keyedResult {
+func (s *Shadow) observeKeyed(model string, req *Request, candidates []Candidate, actualHost string, d *Decision, cfg Settings) keyedResult {
 	now := s.now()
 	// Scope the table key by model: the routing key contains no model id,
 	// so the same salted prompt sent to two models collides — but warmth
 	// is per-model replicas.
-	tableKey := model + "\x00" + string(key[:])
+	tableKey := model + "\x00" + string(req.Key[:])
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -399,14 +416,14 @@ func (s *Shadow) observeKeyed(model string, key Key, candidates []Candidate, act
 		home, res.r = d.home, d.r
 		res.demoted = d.demoted
 	} else {
-		ranked := rank(key, candidates)
+		ranked := rank(req.Key, candidates)
 		home = ranked[0].Host
 		ranked = led(ranked, e.movedTo(now, cfg))
-		res.r = replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(ranked))
+		res.r = e.setSize(res.rpm, len(ranked), now, cfg)
 		// The cap applies to the shadow pick too, so the simulated
 		// placement distribution (PicksTotal) shows what enforcement
 		// would actually do under the same settings.
-		res.pick, res.demoted = cappedPick(ranked, res.r, cfg.MaxInflightDelta)
+		res.pick, res.demoted = req.pick(ranked, res.r, cfg.MaxInflightDelta)
 		routed = res.pick
 	}
 	switch {
@@ -414,6 +431,16 @@ func (s *Shadow) observeKeyed(model string, key Key, candidates []Candidate, act
 		e.moved, e.movedSeen = routed, now
 	case routed == e.moved:
 		e.movedSeen = now
+	}
+	wanted := replicationFactor(res.rpm, cfg.SplitThresholdRPM, len(candidates))
+	if expired := now.Sub(e.heldSeen) >= setShrinkHold; wanted >= e.held || expired {
+		if expired && e.asked > 0 {
+			e.held = e.asked
+		}
+		e.held, e.heldSeen, e.asked = max(e.held, wanted), now, 0
+	}
+	if wanted < e.held {
+		e.asked = max(e.asked, wanted)
 	}
 	s.shiftCountLocked(model, e.home, e.r, home, res.r)
 	e.home, e.r = home, res.r
@@ -536,6 +563,23 @@ func (e *entry) peekRate(now time.Time) float64 {
 	default:
 		return 0
 	}
+}
+
+// setSize returns the size of the key's set among n replicas at the given
+// request rate. Under conversation keys the set keeps the size it holds until
+// the rate has asked for less for setShrinkHold, and then takes the largest
+// size the rate asked for in that time. It keeps its size when no request
+// came in that time.
+func (e *entry) setSize(rpm float64, n int, now time.Time, cfg Settings) int {
+	r := replicationFactor(rpm, cfg.SplitThresholdRPM, n)
+	if cfg.KeyByConversation {
+		held := e.held
+		if now.Sub(e.heldSeen) >= setShrinkHold && e.asked > 0 {
+			held = e.asked
+		}
+		r = max(r, min(held, n))
+	}
+	return r
 }
 
 // movedTo returns the replica the load cap moved the key to, where the
