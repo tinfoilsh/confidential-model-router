@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,7 +25,7 @@ import (
 
 const workTestModel = "test-model"
 
-var workTestSettings = cacheroute.SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", MinPromptBytes: 1, PlaceByPromptWork: "observe"})
+var workTestSettings = cacheroute.SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", MinPromptBytes: 1, PlaceByPromptWork: "enforce"})
 
 func newWorkManager() *EnclaveManager {
 	return &EnclaveManager{prompts: newPromptMemory(promptsKept)}
@@ -67,6 +68,30 @@ func placements(size, outcome string) float64 {
 	return testutil.ToFloat64(PromptWorkPlacementsTotal.WithLabelValues(workTestModel, size, outcome))
 }
 
+func TestARequestLeavesItsReplicaOnlyForMuchLessPromptWork(t *testing.T) {
+	em, m := newWorkManager(), newTestModel("a", "b")
+	for _, tc := range []struct {
+		pending       float64
+		want, outcome string
+	}{
+		{8192, "a", "kept"},
+		{8193, "b", "moved"},
+	} {
+		reports(m.Enclaves["a"], tc.pending, 0)
+		reports(m.Enclaves["b"], 0, 0)
+		before := placements("light", tc.outcome)
+		work := em.PromptWork(workTestModel, unkeyed(1000), nil, workTestSettings)
+		if got := placed(t, m, work, "a", "b"); got != tc.want {
+			t.Errorf("%v tokens pending on a: placed on %s, want %s", tc.pending, got, tc.want)
+		}
+		work.Forwarded()
+		work.Done()
+		if got := placements("light", tc.outcome) - before; got != 1 {
+			t.Errorf("%v tokens pending on a: counted %v times as %s", tc.pending, got, tc.outcome)
+		}
+	}
+}
+
 func TestOfReplicasWithTheLeastWorkTheCacheRoutesNextTakesTheRequest(t *testing.T) {
 	em, m := newWorkManager(), newTestModel("a", "b", "c")
 	a, b, c := m.Enclaves["a"], m.Enclaves["b"], m.Enclaves["c"]
@@ -89,6 +114,197 @@ func TestOfReplicasWithTheLeastWorkTheCacheRoutesNextTakesTheRequest(t *testing.
 	// Replicas that the order does not name each take their part.
 	if hosts := picked([]string{"a"}, a, b, c); hosts["b"] == 0 || hosts["c"] == 0 || hosts["a"] != 0 {
 		t.Errorf("without an order between b and c, placed %v", hosts)
+	}
+}
+
+func TestAHeavyRequestCountsTheRequestsThatAReplicaHolds(t *testing.T) {
+	em, m := newWorkManager(), newTestModel("a", "b")
+	a, b := m.Enclaves["a"], m.Enclaves["b"]
+	for _, tc := range []struct {
+		name          string
+		tokens        int
+		sampled       float64
+		inflight      int64
+		want, outcome string
+	}{
+		{"under the heavy threshold", 99_999, 3, 0, "a", "kept"},
+		{"at the heavy threshold, an engine that holds requests", 100_000, 3, 0, "b", "moved"},
+		{"at the heavy threshold, requests that the router sent since the sample", 100_000, 0, 3, "b", "moved"},
+		{"at the heavy threshold, one request held", 100_000, 1, 0, "a", "kept"},
+	} {
+		reports(a, 0, tc.sampled)
+		reports(b, 100_000, 0)
+		a.inflight.Store(tc.inflight)
+		size := "heavy"
+		if tc.tokens < 100_000 {
+			size = "light"
+		}
+		before := placements(size, tc.outcome)
+		work := em.PromptWork(workTestModel, unkeyed(tc.tokens), nil, workTestSettings)
+		enclave, _, _, _, _ := m.SelectServingByWork(work, []string{"a", "b"}, true, nil, nil, m.Overload)
+		if enclave.host != tc.want {
+			t.Errorf("%s: placed on %s, want %s", tc.name, enclave.host, tc.want)
+		}
+		enclave.ReleaseDispatch()
+		work.Forwarded()
+		work.Done()
+		if got := placements(size, tc.outcome) - before; got != 1 {
+			t.Errorf("%s: counted %v times as %s and %s", tc.name, got, size, tc.outcome)
+		}
+	}
+}
+
+func TestARequestThatContinuesAnotherHasOnlyItsGrowthToComputeThere(t *testing.T) {
+	em, m := newWorkManager(), newTestModel("a", "b")
+	a, b := m.Enclaves["a"], m.Enclaves["b"]
+	system := map[string]any{"role": "system", "content": strings.Repeat("s", 4000)}
+	question := map[string]any{"role": "user", "content": strings.Repeat("q", 4000)}
+	first := map[string]any{"messages": []any{system, question}}
+	second := map[string]any{"messages": []any{
+		system, question,
+		map[string]any{"role": "assistant", "content": strings.Repeat("a", 400)},
+		map[string]any{"role": "user", "content": strings.Repeat("r", 800)},
+	}}
+	extract := func(body map[string]any) *cacheroute.Request {
+		return cacheroute.ExtractRequest(body, "/v1/chat/completions", "salt", workTestSettings)
+	}
+
+	reports(a, 0, 0)
+	reports(b, 0, 0)
+	opening := em.PromptWork(workTestModel, extract(first), nil, workTestSettings)
+	// 8032 bytes of text at four bytes a token.
+	if opening.own("a") != 2008 || opening.own("b") != 2008 {
+		t.Fatalf("a first request has %v on a and %v on b to compute, want 2008 on both", opening.own("a"), opening.own("b"))
+	}
+	if got := placed(t, m, opening, "a", "b"); got != "a" {
+		t.Fatalf("first request placed on %s", got)
+	}
+
+	// Before the first request is sent it is no request to continue.
+	if unsent := em.PromptWork(workTestModel, extract(second), nil, workTestSettings); unsent.own("a") != 2316 {
+		t.Fatalf("a request that was not sent is continued: %v tokens to compute on a", unsent.own("a"))
+	}
+	opening.Forwarded()
+	opening.Done()
+
+	// The second request has 9267 bytes of text, 2316 tokens: 308 more than
+	// the first, which a holds.
+	next := em.PromptWork(workTestModel, extract(second), nil, workTestSettings)
+	if next.own("a") != 308 || next.own("b") != 2316 {
+		t.Fatalf("the second request has %v on a and %v on b to compute, want 308 and 2316", next.own("a"), next.own("b"))
+	}
+	// With 10,000 tokens pending on a it stays: b would have it compute
+	// 2008 more, which leaves b 7,992 lower, within the margin.
+	reports(a, 10_000, 0)
+	reports(b, 0, 0)
+	if got := placed(t, m, next, "a", "b"); got != "a" {
+		t.Errorf("a request that continues one on a was placed on %s", got)
+	}
+	next.Done()
+	// A request of the same size that continues nothing leaves a.
+	if got := placed(t, m, em.PromptWork(workTestModel, unkeyed(2316), nil, workTestSettings), "a", "b"); got != "b" {
+		t.Errorf("a new request of the same size was placed on %s", got)
+	}
+
+	// Another caller's request with the same prompt continues nothing.
+	other := cacheroute.ExtractRequest(second, "/v1/chat/completions", "another salt", workTestSettings)
+	if stranger := em.PromptWork(workTestModel, other, nil, workTestSettings); stranger.own("a") != 2316 {
+		t.Errorf("another caller's request has %v tokens to compute on a, want 2316", stranger.own("a"))
+	}
+}
+
+func TestARequestIsPlacedAsWithoutTheRuleWhileAReplicaHasNoFreshReport(t *testing.T) {
+	em := newWorkManager()
+	for _, tc := range []struct {
+		name          string
+		sample        func(b *Enclave)
+		want, outcome string
+	}{
+		{"an engine that reports its prompt work", func(b *Enclave) { reports(b, 0, 0) }, "b", "moved"},
+		{"an engine that reports none", func(b *Enclave) {
+			b.metrics.prompts.record(requestCounts{hasWaiting: true, hasRunning: true}, time.Now())
+		}, "a", "unreported"},
+		{"a replica that was not sampled", func(b *Enclave) {}, "a", "stale"},
+		{"a sample of two seconds ago", func(b *Enclave) {
+			b.metrics.prompts.record(requestCounts{hasPending: true}, time.Now().Add(-2*time.Second))
+		}, "b", "moved"},
+		{"a sample of four seconds ago", func(b *Enclave) {
+			b.metrics.prompts.record(requestCounts{hasPending: true}, time.Now().Add(-4*time.Second))
+		}, "a", "stale"},
+	} {
+		m := newTestModel("a", "b")
+		reports(m.Enclaves["a"], 50_000, 0)
+		tc.sample(m.Enclaves["b"])
+		before := placements("light", tc.outcome)
+		work := em.PromptWork(workTestModel, unkeyed(1000), nil, workTestSettings)
+		if got := placed(t, m, work, "a", "b"); got != tc.want {
+			t.Errorf("%s: placed on %s, want %s", tc.name, got, tc.want)
+		}
+		work.Forwarded()
+		work.Done()
+		if got := placements("light", tc.outcome) - before; got != 1 {
+			t.Errorf("%s: counted %v times as %s", tc.name, got, tc.outcome)
+		}
+	}
+}
+
+func TestAForwardedRequestCountsUntilItsReplicaIsTakenToReportIt(t *testing.T) {
+	em, m := newWorkManager(), newTestModel("a", "b")
+	a, b := m.Enclaves["a"], m.Enclaves["b"]
+	reports(a, 20_000, 0)
+	reports(b, 0, 0)
+	request := func() *PromptWork { return em.PromptWork(workTestModel, unkeyed(15_000), nil, workTestSettings) }
+	// The first leaves a for b, 20,000 lower. With it b is only 5,000
+	// lower, and the second stays.
+	before := time.Now()
+	first, second := request(), request()
+	if onFirst, onSecond := placed(t, m, first, "a", "b"), placed(t, m, second, "a", "b"); onFirst != "b" || onSecond != "a" {
+		t.Fatalf("two requests placed on %s and %s, want b and a", onFirst, onSecond)
+	}
+	after := time.Now()
+	if pendingOn(t, a) != 35_000 || pendingOn(t, b) != 15_000 {
+		t.Fatalf("pending: %v on a, %v on b, want 35000 and 15000", pendingOn(t, a), pendingOn(t, b))
+	}
+
+	// A page that the router asks for just after it forwarded the request
+	// does not hold it: the engine has not queued it yet. The request
+	// counts beside the page, up to the hold time after it was forwarded.
+	page := func(pending float64) requestCounts { return requestCounts{pending: pending, hasPending: true} }
+	b.metrics.prompts.record(page(0), before.Add(300*time.Millisecond))
+	if pending, _, _ := b.metrics.prompts.pending(before.Add(300 * time.Millisecond)); pending != 15_000 {
+		t.Errorf("a page asked for 300 ms after the request: %v pending on b, want 15000", pending)
+	}
+	// A page asked for the hold time after is taken to hold the request.
+	b.metrics.prompts.record(page(14_000), after.Add(2*time.Second))
+	if pending, _, _ := b.metrics.prompts.pending(after.Add(2 * time.Second)); pending != 14_000 {
+		t.Errorf("a page asked for 2 s after the request: %v pending on b, want 14000", pending)
+	}
+	// The hold time is two seconds, to the nanosecond.
+	var load promptLoad
+	held, forwardedAt := &PromptWork{}, time.Now()
+	load.charge(held, 400_000, forwardedAt)
+	for _, tc := range []struct {
+		asked time.Duration
+		want  float64
+	}{
+		{2*time.Second - time.Nanosecond, 400_000},
+		{2 * time.Second, 0},
+	} {
+		load.record(page(0), forwardedAt.Add(tc.asked))
+		if pending, _, _ := load.pending(forwardedAt.Add(tc.asked)); pending != tc.want {
+			t.Errorf("a page asked for %v after a request of 400,000 tokens: %v pending, want %v", tc.asked, pending, tc.want)
+		}
+	}
+
+	// The second request is still counted on a, and no longer once its
+	// replica has computed its prompt.
+	reports(a, 20_000, 0)
+	if got := pendingOn(t, a); got != 35_000 {
+		t.Fatalf("%v pending on a with a request in flight, want 35000", got)
+	}
+	second.Computed()
+	if got := pendingOn(t, a); got != 20_000 {
+		t.Errorf("%v pending on a after its request was computed, want 20000", got)
 	}
 }
 
@@ -138,6 +354,44 @@ func TestARetriedRequestIsRememberedOnTheReplicaThatServesIt(t *testing.T) {
 	work.Done()
 	if next := request(7, 8); next.own("b") != 16 || next.own("a") != 5000 {
 		t.Errorf("the next turn has %v on b and %v on a to compute, want 16 and 5000", next.own("b"), next.own("a"))
+	}
+}
+
+func TestTheLoadCapBoundsWhereARequestMovesForPromptWork(t *testing.T) {
+	em, m := newWorkManager(), newTestModel("a", "b", "c")
+	a, b, c := m.Enclaves["a"], m.Enclaves["b"], m.Enclaves["c"]
+	loadCap := 2
+	capped := &config.CacheRouteConfig{Mode: "enforced", MaxInflightDelta: &loadCap, PlaceByPromptWork: "enforce"}
+	for _, tc := range []struct {
+		name     string
+		route    *config.CacheRouteConfig
+		inflight int64
+		want     string
+	}{
+		{"a replica over the cap", capped, 3, "c"},
+		{"a replica at the cap", capped, 2, "b"},
+		{"no cap", &config.CacheRouteConfig{Mode: "enforced", PlaceByPromptWork: "enforce"}, 3, "b"},
+	} {
+		m.CacheRoute = tc.route
+		reports(a, 50_000, 0)
+		reports(b, 0, 0)
+		reports(c, 20_000, 0)
+		b.inflight.Store(tc.inflight)
+		work := em.PromptWork(workTestModel, unkeyed(1000), nil, workTestSettings)
+		enclave, _, _, _, _ := m.SelectServingByWork(work, []string{"a", "b", "c"}, true, nil, nil, m.Overload)
+		if enclave.host != tc.want {
+			t.Errorf("%s: b holds %d requests and the least prompt work: placed on %s, want %s", tc.name, tc.inflight, enclave.host, tc.want)
+		}
+		enclave.ReleaseDispatch()
+		work.Done()
+	}
+
+	// The replica that selection chose keeps the request, over the cap or
+	// not, while none that the cap accepts is better.
+	b.inflight.Store(3)
+	work := em.PromptWork(workTestModel, unkeyed(1000), nil, workTestSettings)
+	if got := work.place(b, []*Enclave{a, b, c}, nil, loadCap, time.Now()); got != b {
+		t.Errorf("a request left the replica chosen for it, which had the least prompt work, for %s", got.host)
 	}
 }
 
@@ -202,6 +456,123 @@ func cachedUsage(prompt, cached int) *tokencount.Usage {
 	return &tokencount.Usage{PromptTokens: prompt, PromptTokensDetails: &tokencount.PromptTokensDetails{CachedTokens: cached}}
 }
 
+func TestTheSharedPrefixOfAKeyIsLearnedFromUsage(t *testing.T) {
+	k := newWorkKey(t, workTestSettings, "a", "b")
+	first := k.shadow.Decide(workTestModel, k.opening("q"), k.pool, k.settings).Spread()[0]
+	other := "a"
+	if first == "a" {
+		other = "b"
+	}
+	order := []string{first, other}
+
+	// Before a response tells what the key's replica has cached, a request
+	// is taken to compute its whole prompt there.
+	opening := k.work(k.opening("q"))
+	if opening.own(first) != 2008 || opening.own(other) != 2008 {
+		t.Fatalf("with nothing learned: %v on the key's replica, %v on the other, want 2008 on both", opening.own(first), opening.own(other))
+	}
+	if got := k.serve(opening, nil, order, cachedUsage(2000, 1500)); got != first {
+		t.Fatalf("on an idle pool a request went to %s, not to its key's %s", got, first)
+	}
+
+	// Three quarters of that prompt were cached, 1506 tokens of the
+	// router's estimate: the next conversation of the key has 502 to
+	// compute on the key's replica and stays with 9,000 pending there,
+	// 9,502 against 2,008.
+	second := k.work(k.opening("r"))
+	if second.own(first) != 502 || second.own(other) != 2008 {
+		t.Fatalf("with a prefix of 1506: %v on the key's replica, %v on the other, want 502 and 2008", second.own(first), second.own(other))
+	}
+	if got := k.serve(second, map[string]float64{first: 9_000}, order, cachedUsage(2000, 500)); got != first {
+		t.Errorf("a first turn left its key's replica, which has most of its prompt cached, for %s", got)
+	}
+
+	// The mean moves a fifth of the way to each response: 1305.2 tokens. It
+	// is a length: a prompt twice as long has that much cached, no more.
+	if got := k.work(k.opening("t")).own(first); got != 702 {
+		t.Fatalf("with a prefix of 1305.2: %v on the key's replica, want 702", got)
+	}
+	// 16,032 bytes of text.
+	long := k.work(k.request(map[string]any{"role": "user", "content": strings.Repeat("l", 12_000)}))
+	if long.own(first) != 2702 || long.own(other) != 4008 {
+		t.Errorf("a prompt of 4008 tokens: %v on the key's replica, %v on the other, want 2702 and 4008", long.own(first), long.own(other))
+	}
+
+	// Responses that tell nothing of the key's shared prefix leave the
+	// mean: one to a request that continues another, one to a later turn,
+	// one from a replica that the key is not spread over, one to a prompt
+	// that was sent before, one without cached tokens, one without prompt
+	// tokens.
+	prefix := func() float64 { return k.work(k.opening("u")).prefix }
+	k.serve(k.work(k.opening("t")), nil, order, cachedUsage(2000, 0))
+	if got := prefix(); !(math.Abs(got-1044.16) <= 1e-6) {
+		t.Fatalf("after a response with nothing cached the prefix is %v, want 1044.16", got)
+	}
+	answer := map[string]any{"role": "assistant", "content": "an answer"}
+	continuing := k.work(k.request(map[string]any{"role": "user", "content": strings.Repeat("t", 4000)}, answer))
+	if !continuing.continued {
+		t.Fatal("the next turn of a request that was served continues nothing")
+	}
+	k.serve(continuing, nil, order, cachedUsage(2000, 2000))
+	k.serve(k.work(k.request(map[string]any{"role": "user", "content": strings.Repeat("m", 4000)}, answer)), nil, order, cachedUsage(2000, 2000))
+	if got := k.serve(k.work(k.opening("v")), map[string]float64{first: 500_000}, order, cachedUsage(2000, 2000)); got != other {
+		t.Fatalf("a request went to %s with 500,000 tokens pending there", got)
+	}
+	k.serve(k.work(k.opening("v")), nil, order, cachedUsage(2000, 2000))
+	k.serve(k.work(k.opening("w")), nil, order, &tokencount.Usage{PromptTokens: 2000})
+	k.serve(k.work(k.opening("x")), nil, order, &tokencount.Usage{PromptTokensDetails: &tokencount.PromptTokensDetails{}})
+	if got := prefix(); !(math.Abs(got-1044.16) <= 1e-6) {
+		t.Errorf("the prefix is %v after responses that tell nothing of it, want 1044.16", got)
+	}
+
+	// A prompt that is all cached still counts for the least, and another
+	// caller's key has a prefix of its own.
+	for _, letter := range "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" {
+		k.serve(k.work(k.opening(string(letter))), nil, order, cachedUsage(2000, 2000))
+	}
+	if got := k.work(k.opening("z")).own(first); got != 16 {
+		t.Errorf("with everything cached: %v on the key's replica, want 16", got)
+	}
+	stranger := cacheroute.ExtractRequest(map[string]any{"messages": []any{workKeySystem, map[string]any{"role": "user", "content": strings.Repeat("q", 4000)}}}, "/v1/chat/completions", "another salt", k.settings)
+	if got := k.work(stranger); got.own("a") != 2008 || got.own("b") != 2008 {
+		t.Errorf("another caller's request has %v on a and %v on b to compute, want 2008 on both", got.own("a"), got.own("b"))
+	}
+}
+
+func TestAConversationThatMovedStaysOnTheReplicaThatHoldsIt(t *testing.T) {
+	k := newWorkKey(t, workTestSettings, "a", "b")
+	first := k.shadow.Decide(workTestModel, k.opening("q"), k.pool, k.settings).Spread()[0]
+	moved := "a"
+	if first == "a" {
+		moved = "b"
+	}
+	order := []string{first, moved}
+	// The key's first replica has 95 of 100 tokens of a first turn cached:
+	// a shared prefix of 1907 tokens.
+	k.serve(k.work(k.opening("q")), nil, order, cachedUsage(2000, 1900))
+
+	// A conversation of 84,032 bytes of text, 21,008 tokens, opens while
+	// the key's replica is busy, and moves.
+	question := map[string]any{"role": "user", "content": strings.Repeat("c", 80_000)}
+	if got := k.serve(k.work(k.request(question)), map[string]float64{first: 500_000}, order, nil); got != moved {
+		t.Fatalf("a conversation opened on %s with 500,000 tokens pending there", got)
+	}
+
+	// Its next turn has 308 tokens more. The replica that holds it has them
+	// to compute; the key's first replica holds the shared prefix alone,
+	// and has 19,408 to compute.
+	next := k.work(k.request(question,
+		map[string]any{"role": "assistant", "content": strings.Repeat("a", 400)},
+		map[string]any{"role": "user", "content": strings.Repeat("r", 800)}))
+	if next.own(moved) != 308 || next.own(first) != 19_408 {
+		t.Fatalf("the next turn has %v on the replica that holds it and %v on the key's first to compute, want 308 and 19408", next.own(moved), next.own(first))
+	}
+	// With 5,000 tokens pending where it is, it stays there.
+	if got := k.serve(next, map[string]float64{moved: 5_000}, order, nil); got != moved {
+		t.Errorf("a conversation left the replica that holds it for %s, which holds the shared prefix alone", got)
+	}
+}
+
 func TestALaterTurnWithoutARecordIsTakenToBeOnItsKeysFirstReplica(t *testing.T) {
 	k := newWorkKey(t, workTestSettings, "a", "b")
 	first := k.shadow.Decide(workTestModel, k.opening("q"), k.pool, k.settings).Spread()[0]
@@ -250,7 +621,7 @@ func TestALaterTurnWithoutARecordIsTakenToBeOnItsKeysFirstReplica(t *testing.T) 
 }
 
 func TestAKeyThatIsSpreadHasItsPrefixOnEveryReplicaOfItsSpread(t *testing.T) {
-	settings := cacheroute.SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", MinPromptBytes: 1, SplitThresholdRPM: 2, PlaceByPromptWork: "observe"})
+	settings := cacheroute.SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", MinPromptBytes: 1, SplitThresholdRPM: 2, PlaceByPromptWork: "enforce"})
 	k := newWorkKey(t, settings, "a", "b", "c")
 	// Three requests of the key in a minute, at two a replica, spread it
 	// over two replicas.
@@ -551,6 +922,7 @@ func TestTheSettingOfAModelDecidesWhetherItsReplicasArePolled(t *testing.T) {
 		{"the setting removed", &config.CacheRouteConfig{Mode: "enforced"}, 0},
 		{"the setting on a shadow pool", &config.CacheRouteConfig{Mode: "shadow", PlaceByPromptWork: "observe"}, 0},
 		{"the setting restored", &config.CacheRouteConfig{Mode: "enforced", PlaceByPromptWork: "observe"}, 2},
+		{"the placement enforced", &config.CacheRouteConfig{Mode: "enforced", PlaceByPromptWork: "enforce"}, 2},
 		{"the cache route removed", nil, 0},
 	} {
 		reload(step.route)
@@ -586,5 +958,82 @@ func TestAModelWithoutTheSettingIsPlacedAsBefore(t *testing.T) {
 	}
 	if pendingOn(t, a) != 500_000 || pendingOn(t, b) != 0 {
 		t.Errorf("requests counted as prompt work: %v on a, %v on b", pendingOn(t, a), pendingOn(t, b))
+	}
+	if got := placed(t, m, em.PromptWork(workTestModel, unkeyed(150_000), nil, workTestSettings), "a", "b"); got != "b" {
+		t.Errorf("with the setting: placed on %s, want b", got)
+	}
+}
+
+func TestPromptWorkPlacesARequestInsideTheTierAndPoolSelectedForIt(t *testing.T) {
+	em, m := newWorkManager(), newTieredTestModel()
+	sample := func() {
+		reports(m.Enclaves["warm"], 60_000, 0)
+		reports(m.Enclaves["sibling"], 20_000, 0)
+		reports(m.Enclaves["shared"], 0, 0)
+		reports(m.Enclaves["other-reserved"], 0, 0)
+	}
+	place := func(caller Caller, work *PromptWork) string {
+		t.Helper()
+		sample()
+		primary, spill, policy := m.ReservationPools(caller)
+		enclave, _, _, _, _ := m.SelectServingByWork(work, []string{"warm", "sibling", "shared"}, true, primary, spill, policy)
+		if enclave == nil {
+			t.Fatal("no replica selected")
+		}
+		enclave.ReleaseDispatch()
+		work.Done()
+		return enclave.host
+	}
+	work := func() *PromptWork { return em.PromptWork(workTestModel, unkeyed(1000), nil, workTestSettings) }
+	reserved, public := Caller{OrgID: reservationOverloadOrg}, Caller{}
+
+	if got := place(reserved, nil); got != "warm" {
+		t.Fatalf("without the rule a reserved caller is placed on %s", got)
+	}
+	// The shared replica has no work at all, and is not of the pool that
+	// selection chose for a reserved caller while that has room.
+	if got := place(reserved, work()); got != "sibling" {
+		t.Errorf("a reserved caller is placed on %s, want the reserved replica with less work", got)
+	}
+	if got := place(public, work()); got != "shared" {
+		t.Errorf("a public caller is placed on %s", got)
+	}
+	// A reserved replica at its running limit leaves the first tier, and
+	// the request with it: the other one takes it whatever its work.
+	observeCounts(m.Enclaves["sibling"].metrics, 0, runningRequestLimit)
+	if got := place(reserved, work()); got != "warm" {
+		t.Errorf("with the lighter replica at its running limit: placed on %s, want warm", got)
+	}
+}
+
+func TestAConversationLeavesTheReplicaItsKeyStaysOnOnlyForMuchLessPromptWork(t *testing.T) {
+	k, home, stayed, later := newStayedConversation(t, "enforce")
+	kept, moved := placements("light", "kept"), placements("light", "moved")
+	if next := k.work(later(1)); next.own(stayed) != 308 || next.own(home) != 21_316 {
+		t.Fatalf("the next turn has %v on the replica that its key stays on and %v on its key's home to compute, want 308 and 21316", next.own(stayed), next.own(home))
+	}
+	// With 15,000 tokens pending where its key stays, the turn stays: its
+	// key's home has all of its prompt to compute, 6,008 tokens more. A turn
+	// that the router has no record of is taken to be where its key stays,
+	// and stays too.
+	for _, lost := range []bool{false, true} {
+		if lost {
+			k.em.prompts = newPromptMemory(promptsKept)
+		}
+		if got := k.routed(later(1), map[string]float64{stayed: 15_000}); got != stayed {
+			t.Errorf("record lost %t: a turn went to %s and not to %s, where its key stays", lost, got, stayed)
+		}
+	}
+	if kept, moved = placements("light", "kept")-kept, placements("light", "moved")-moved; kept != 2 || moved != 0 {
+		t.Errorf("two turns that stayed: %v counted as kept and %v as moved", kept, moved)
+	}
+	// With 500,000 tokens pending there, the next turn leaves for its key's
+	// home.
+	moved = placements("light", "moved")
+	if got := k.routed(later(2), map[string]float64{stayed: 500_000}); got != home {
+		t.Errorf("a turn went to %s with 500,000 tokens pending there, not to its key's home %s", got, home)
+	}
+	if got := placements("light", "moved") - moved; got != 1 {
+		t.Errorf("a turn that left the replica its key stays on was counted %v times as moved", got)
 	}
 }

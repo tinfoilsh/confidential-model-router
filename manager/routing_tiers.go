@@ -91,8 +91,9 @@ func (m *Model) SelectServing(order []string, claimProbes bool, primary, spill m
 // SelectServingByWork is SelectServing for a request that work, when it is
 // not nil, places by prompt work among the backends of the tier and pool
 // selected for it, and whose prompt it counts as work of the backend
-// returned. Where prompt work places the request is counted and changes
-// nothing of the selection.
+// returned. That backend is the one that prompt work places the request on
+// when the request's model enforces the placement, and the one that
+// SelectServing chooses when the model only observes it.
 func (m *Model) SelectServingByWork(work *PromptWork, order []string, claimProbes bool, primary, spill map[string]bool, policy *config.OverloadConfig) (*Enclave, *ProbeClaim, bool, time.Duration, float64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -167,7 +168,9 @@ func (m *Model) selectServingLocked(work *PromptWork, order []string, claimProbe
 			}
 			enclave := m.pickTierLocked(order, candidates)
 			if work != nil {
-				work.place(enclave, candidates, order, m.loadCapLocked(), time.Now())
+				if placed := work.place(enclave, candidates, order, m.loadCapLocked(), time.Now()); work.moves {
+					enclave = placed
+				}
 			}
 			if routingTier(tier) == tierOverloaded {
 				return enclave, nil, true, policy.RetryAfter(), waiting[enclave]

@@ -32,9 +32,10 @@ import (
 // promptWorkMargin. A replica without a fresh report has no figure: while one
 // of the replicas weighed is such a replica, the request is not weighed.
 //
-// The placement is observed and not followed: every request is sent to the
-// replica that selection chose, and one that prompt work places on another
-// is counted as a request that would move.
+// A model that enforces the placement sends the request to the replica that
+// prompt work places it on. One that observes it sends every request to the
+// replica that selection chose, and counts one that prompt work places on
+// another as a request that would move.
 
 const (
 	// heavyPromptTokens is how many prompt tokens a request has to compute
@@ -72,8 +73,10 @@ const (
 )
 
 // The labels of PromptWorkPlacementsTotal: the size of a request that is
-// placed by prompt work and how it was decided. A request that would move is
-// one that prompt work places on another replica than the one it is sent to.
+// placed by prompt work and how it was decided. A request that moved was
+// sent to the replica that prompt work placed it on, and not to the one that
+// selection chose. A request that would move is one that prompt work places
+// on another replica than the one it is sent to.
 // The last two outcomes are of requests that were not weighed, because a
 // replica's metrics page had no fresh sample or lacked the engine's figure.
 const (
@@ -81,6 +84,7 @@ const (
 	promptWorkHeavy = "heavy"
 
 	promptWorkKept       = "kept"
+	promptWorkMoved      = "moved"
 	promptWorkWouldMove  = "would_move"
 	promptWorkStale      = "stale"
 	promptWorkUnreported = "unreported"
@@ -313,6 +317,9 @@ type PromptWork struct {
 	// heavy is set when the request has at least heavyPromptTokens to
 	// compute on every replica that it may go to.
 	heavy bool
+	// moves is set when the request is sent to the replica that prompt work
+	// places it on.
+	moves bool
 	// enclave is the replica that the request is sent to and outcome how
 	// that was decided, "" for a request that prompt work did not place.
 	// charged is set while the request counts as prompt work of enclave,
@@ -335,6 +342,7 @@ func (em *EnclaveManager) PromptWork(model string, req *cacheroute.Request, d *c
 		model:  model,
 		req:    req,
 		tokens: min(max(float64(req.PromptTokens), leastPromptWork), mostPromptTokens),
+		moves:  s.MovesByWork,
 	}
 	if req.Outcome != cacheroute.OutcomeKeyed {
 		return w
@@ -451,6 +459,9 @@ func (w *PromptWork) place(chosen *Enclave, candidates []*Enclave, order []strin
 	}
 	if best != chosen {
 		w.outcome = promptWorkWouldMove
+		if w.moves {
+			w.outcome = promptWorkMoved
+		}
 	}
 	return best
 }
@@ -478,10 +489,11 @@ func (w *PromptWork) release() {
 	}
 }
 
-// Forwarded records that the request is sent to the replica that selection
-// chose for it, and counts how it was decided. A request that prompt work
-// did not place is not counted: one that is a replica's recovery probe, or
-// that goes to a replica as the last resort.
+// Forwarded records that the request is sent to its replica: the one that
+// prompt work placed it on for a model that enforces the placement, the one
+// that selection chose for any other. It counts how that was decided. A
+// request that prompt work did not place is not counted: one that is a
+// replica's recovery probe, or that goes to a replica as the last resort.
 func (w *PromptWork) Forwarded() {
 	if w == nil || w.enclave == nil {
 		return

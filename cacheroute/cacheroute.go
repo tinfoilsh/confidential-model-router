@@ -96,6 +96,9 @@ const (
 	// WorkPlacementObserve computes and meters where prompt work would
 	// place each request without acting.
 	WorkPlacementObserve WorkPlacement = "observe"
+	// WorkPlacementEnforce acts on the placement: a request is served by
+	// the replica that prompt work places it on.
+	WorkPlacementEnforce WorkPlacement = "enforce"
 )
 
 // resolveWorkPlacement maps a raw config string to a placement state.
@@ -104,6 +107,8 @@ func resolveWorkPlacement(raw string) WorkPlacement {
 	switch WorkPlacement(raw) {
 	case WorkPlacementObserve:
 		return WorkPlacementObserve
+	case WorkPlacementEnforce:
+		return WorkPlacementEnforce
 	default:
 		return WorkPlacementOff
 	}
@@ -118,6 +123,7 @@ type Settings struct {
 	MaxInflightDelta  int           // load cap on warm picks; negative = disabled
 	StayAfterMove     bool          // a key keeps the replica the load cap moved it to
 	PlacesByWork      bool          // an enforced pool that computes where prompt work places its requests
+	MovesByWork       bool          // such a pool that sends each request where prompt work places it
 	Secret            string        // routing secret from SetSecret; "" when none installed
 }
 
@@ -150,6 +156,7 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	}
 	s.StayAfterMove = c.StayAfterMove
 	s.PlacesByWork = resolveWorkPlacement(c.PlaceByPromptWork) != WorkPlacementOff && s.Mode == ModeEnforced
+	s.MovesByWork = s.PlacesByWork && resolveWorkPlacement(c.PlaceByPromptWork) == WorkPlacementEnforce
 	return s
 }
 
