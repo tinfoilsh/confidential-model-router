@@ -420,4 +420,44 @@ var (
 		},
 		[]string{"model", "enclave"},
 	)
+
+	// BackendPendingPromptTokens is the prompt tokens that an enclave of a
+	// model placed by prompt work has still to compute: its engine's figure
+	// at the last poll with what the router forwarded to it since. An
+	// enclave without a fresh figure has no series.
+	BackendPendingPromptTokens = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "router_backend_pending_prompt_tokens",
+			Help: "Prompt tokens the backend has still to compute, as its engine last reported them plus what the router forwarded since, for models placed by prompt work",
+		},
+		[]string{"model", "enclave"},
+	)
+
+	// BackendPromptWorkReported tells whether BackendPendingPromptTokens has
+	// a figure for the enclave. While it is 0 for an enclave, the requests
+	// that could go to it are placed as without prompt work.
+	BackendPromptWorkReported = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "router_backend_prompt_work_reported",
+			Help: "Whether the backend's engine reports its pending prompt tokens in a fresh sample (1) or not (0), for models placed by prompt work",
+		},
+		[]string{"model", "enclave"},
+	)
+
+	// PromptWorkPlacementsTotal counts the requests of models placed by
+	// prompt work as they are sent to an enclave. size is heavy for a
+	// request with a large prompt to compute wherever it goes, light for any
+	// other. outcome is kept when prompt work places the request on the
+	// enclave that selection chose, would_move when it places the request
+	// on one with less prompt work while the request stays where selection
+	// sent it, and stale or unreported when it was not weighed because an
+	// enclave it could go to had no fresh sample or an engine that reports
+	// no figure.
+	PromptWorkPlacementsTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "router_prompt_work_placements_total",
+			Help: "Requests of models placed by prompt work, by size (heavy, light) and outcome (kept, would_move, stale, unreported)",
+		},
+		[]string{"model", "size", "outcome"},
+	)
 )

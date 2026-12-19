@@ -1059,7 +1059,10 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			}
 		}
 
-		enclave, probeClaim, overloaded, retryAfter, waiting := model.SelectServing(cacheRouteOrder, true, poolPrimary, poolSpill, overloadPolicy)
+		// Nil unless the model places its requests by prompt work.
+		promptWork := em.PromptWork(modelName, cacheRouteReq, cacheRouteDecision, cacheRouteSettings)
+
+		enclave, probeClaim, overloaded, retryAfter, waiting := model.SelectServingByWork(promptWork, cacheRouteOrder, true, poolPrimary, poolSpill, overloadPolicy)
 		if hasConfiguredPriority && overloaded {
 			manager.PriorityOverloadAdmitsTotal.WithLabelValues(modelName).Inc()
 			overloaded = false
@@ -1073,6 +1076,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		}
 		releaseDispatch := sync.OnceFunc(enclave.ReleaseDispatch)
 		defer releaseDispatch()
+		defer promptWork.Done()
 
 		// Meter landing pools on reserved models; poolSpill is only
 		// non-nil for reserved callers. Models without reservations have
@@ -1137,6 +1141,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		} else if cacheRouteReq != nil {
 			cacheRouteShadow.Observe(modelName, cacheRouteReq, model.CacheRoutePoolIn(poolPrimary), enclave.String(), cacheRouteSettings)
 		}
+		promptWork.Forwarded()
 
 		// A claimed recovery probe travels with its request, so the
 		// enclave's outcome handlers can tell an owner's cancellation
@@ -1148,7 +1153,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		// Per-request token counts surface only in the proxy's usage
 		// handler; carry the labels resolved here to it.
 		usageCtx, promptUsage := manager.WithPromptUsage(manager.WithTokenMetricLabels(r.Context(), poolLabel, admission.priorityClass()))
-		r = r.WithContext(usageCtx)
+		r = r.WithContext(manager.WithPromptWork(usageCtx, promptWork))
 
 		// Name the resolved model for model servers that pick by header.
 		r.Header.Set(manager.ModelRequestHeader, modelName)
@@ -1180,6 +1185,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				} else if cacheRouteReq != nil {
 					cacheRouteShadow.Observe(modelName, cacheRouteReq, model.CacheRoutePoolIn(poolPrimary), next.String(), cacheRouteSettings)
 				}
+				promptWork.Retried(next)
 				log.WithFields(log.Fields{"model": modelName, "failed_enclave": enclave.String(), "enclave": next.String()}).Warn("retrying backend 502 on another replica")
 				return next
 			})
@@ -1188,6 +1194,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		if isStreaming && latencyMetricPaths[r.URL.Path] {
 			lw = newLatencyWriter(w, requestStart, modelName, enclave.String(), poolLabel, admission.priorityClass())
 			lw.promptUsage = promptUsage
+			lw.promptWork = promptWork
 			// finish must run via defer: a backend that dies mid-stream
 			// unwinds ServeHTTP with http.ErrAbortHandler, and that request
 			// must still be counted as failed-before-first-token. served

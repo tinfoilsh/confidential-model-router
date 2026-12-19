@@ -85,12 +85,22 @@ func (m *enclaveMetrics) tier(policy *config.OverloadConfig, localInflight int64
 // recovery probes and the all-breakers-open last resort retain their bypass.
 // A non-nil enclave reserves one local in-flight request until ReleaseDispatch.
 func (m *Model) SelectServing(order []string, claimProbes bool, primary, spill map[string]bool, policy *config.OverloadConfig) (*Enclave, *ProbeClaim, bool, time.Duration, float64) {
+	return m.SelectServingByWork(nil, order, claimProbes, primary, spill, policy)
+}
+
+// SelectServingByWork is SelectServing for a request that work, when it is
+// not nil, places by prompt work among the backends of the tier and pool
+// selected for it, and whose prompt it counts as work of the backend
+// returned. Where prompt work places the request is counted and changes
+// nothing of the selection.
+func (m *Model) SelectServingByWork(work *PromptWork, order []string, claimProbes bool, primary, spill map[string]bool, policy *config.OverloadConfig) (*Enclave, *ProbeClaim, bool, time.Duration, float64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	enclave, claim, overloaded, retryAfter, waiting := m.selectServingLocked(order, claimProbes, primary, spill, policy, "")
+	enclave, claim, overloaded, retryAfter, waiting := m.selectServingLocked(work, order, claimProbes, primary, spill, policy, "")
 	if enclave != nil {
 		enclave.inflight.Add(1)
 		BackendInflight.WithLabelValues(enclave.modelName, enclave.host).Inc()
+		work.charge(enclave)
 	}
 	return enclave, claim, overloaded, retryAfter, waiting
 }
@@ -99,7 +109,7 @@ func (m *Model) SelectServing(order []string, claimProbes bool, primary, spill m
 func (m *Model) SelectRetry(failedHost string, order []string, primary, spill map[string]bool, policy *config.OverloadConfig) *Enclave {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	enclave, _, overloaded, _, _ := m.selectServingLocked(order, false, primary, spill, policy, failedHost)
+	enclave, _, overloaded, _, _ := m.selectServingLocked(nil, order, false, primary, spill, policy, failedHost)
 	if enclave == nil || overloaded {
 		return nil
 	}
@@ -108,7 +118,7 @@ func (m *Model) SelectRetry(failedHost string, order []string, primary, spill ma
 	return enclave
 }
 
-func (m *Model) selectServingLocked(order []string, claimProbes bool, primary, spill map[string]bool, policy *config.OverloadConfig, excludedHost string) (*Enclave, *ProbeClaim, bool, time.Duration, float64) {
+func (m *Model) selectServingLocked(work *PromptWork, order []string, claimProbes bool, primary, spill map[string]bool, policy *config.OverloadConfig, excludedHost string) (*Enclave, *ProbeClaim, bool, time.Duration, float64) {
 	pools := []map[string]bool{primary}
 	if len(spill) > 0 {
 		pools = append(pools, spill)
@@ -140,6 +150,9 @@ func (m *Model) selectServingLocked(order []string, claimProbes bool, primary, s
 			buckets[tier][pool] = append(buckets[tier][pool], enclave)
 		}
 	}
+	if work != nil {
+		work.weigh(buckets)
+	}
 	for tier, byPool := range buckets {
 		for pool, candidates := range byPool {
 			if routingTier(tier) == tierPreferred && claimProbes {
@@ -153,6 +166,9 @@ func (m *Model) selectServingLocked(order []string, claimProbes bool, primary, s
 				continue
 			}
 			enclave := m.pickTierLocked(order, candidates)
+			if work != nil {
+				work.place(enclave, candidates, order, m.loadCapLocked(), time.Now())
+			}
 			if routingTier(tier) == tierOverloaded {
 				return enclave, nil, true, policy.RetryAfter(), waiting[enclave]
 			}
