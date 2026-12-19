@@ -5,8 +5,10 @@ package manager
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"time"
 )
@@ -53,4 +55,41 @@ func InstallFakeEnclaveForTest(em *EnclaveManager, modelName string, ts *httptes
 	em.lastSuccessfulUpdate = time.Now()
 	em.stateMu.Unlock()
 	return nil
+}
+
+// PollPromptWorkForTest samples the metrics page of every enclave installed
+// for modelName once, through the enclave's own client, in place of the
+// poller that no test enclave runs.
+func PollPromptWorkForTest(ctx context.Context, em *EnclaveManager, modelName string) error {
+	model, ok := em.GetModel(modelName)
+	if !ok {
+		return fmt.Errorf("model %s not configured", modelName)
+	}
+	model.mu.RLock()
+	places := model.placesByWorkLocked()
+	enclaves := slices.Collect(maps.Values(model.Enclaves))
+	model.mu.RUnlock()
+	for _, enclave := range enclaves {
+		enclave.metrics.client.Transport = enclave.client
+		enclave.metrics.watchPromptWork(places)
+		enclave.metrics.scrape(ctx)
+	}
+	return nil
+}
+
+// ForwardedPromptWorkForTest returns, for each enclave of modelName, the
+// prompt tokens of the requests that the router counts beside the figure of
+// the enclave's engine. It returns nil for a model that is not configured.
+func ForwardedPromptWorkForTest(em *EnclaveManager, modelName string) map[string]float64 {
+	model, ok := em.GetModel(modelName)
+	if !ok {
+		return nil
+	}
+	model.mu.RLock()
+	defer model.mu.RUnlock()
+	forwarded := make(map[string]float64, len(model.Enclaves))
+	for host, enclave := range model.Enclaves {
+		forwarded[host] = enclave.metrics.prompts.counted()
+	}
+	return forwarded
 }

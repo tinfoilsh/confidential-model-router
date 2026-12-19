@@ -6,6 +6,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,11 +28,25 @@ const defaultMetricsPollInterval = time.Second
 const (
 	waitingMetricName = "vllm:num_requests_waiting"
 	runningMetricName = "vllm:num_requests_running"
+	// pendingPromptMetricName is the prompt tokens that an engine has still
+	// to compute, in one series for each state of its requests, named by
+	// pendingPromptStateLabel: exactly for those that it runs, at the most
+	// for those that it has queued.
+	pendingPromptMetricName  = "vllm:remaining_uncached_prefill_tokens"
+	pendingPromptStateLabel  = "state"
+	pendingPromptRunning     = "running"
+	pendingPromptQueued      = "queued"
+	pendingPromptLabelsSplit = "\x00"
 )
 
 type requestCounts struct {
 	waiting, running       float64
 	hasWaiting, hasRunning bool
+	// pending sums the series of pendingPromptMetricName, and hasPending
+	// is set when the engine reports them whole: a series for the requests
+	// that it runs and one for those that it has queued.
+	pending    float64
+	hasPending bool
 }
 
 func (s requestCounts) supports(cfg *config.OverloadConfig) bool {
@@ -65,6 +81,11 @@ type enclaveMetrics struct {
 	latestCounts    requestCounts
 	latestCollected time.Time
 	queueOverloads  map[queueMarks]bool
+	// placesByWork is set while the backend's model places requests by
+	// prompt work, which needs the backend polled.
+	placesByWork bool
+
+	prompts promptLoad
 }
 
 type queueMarks struct{ trip, clear int }
@@ -114,7 +135,7 @@ func (m *enclaveMetrics) configurePolicies(native *config.OverloadConfig, polici
 	m.nativePolicy = native
 	m.requiresRunning = false
 	states := make(map[queueMarks]bool)
-	poll := false
+	poll := m.placesByWork
 	for _, policy := range append([]*config.OverloadConfig{native}, policies...) {
 		if !policy.Enabled() {
 			continue
@@ -162,6 +183,8 @@ func (m *enclaveMetrics) run(ctx context.Context, interval time.Duration) {
 }
 
 func (m *enclaveMetrics) scrape(ctx context.Context) {
+	defer m.publishPromptWork()
+	asked := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://%s/metrics", m.host), nil)
 	if err != nil {
 		log.WithFields(log.Fields{
@@ -200,6 +223,7 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 		}).Debugf("metrics parse failed: %v", err)
 		return
 	}
+	m.prompts.record(counts, asked)
 	log.WithFields(log.Fields{
 		"model":            m.model,
 		"enclave":          m.host,
@@ -276,7 +300,73 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 			*metric.present = true
 		}
 	}
+	// A figure that cannot be one, a series that comes twice, a state that
+	// the router does not know or one without its other make the engine one
+	// that reports none: its request counts stand.
+	states, series, whole := map[string]int{}, map[string]bool{}, true
+	for _, sample := range families[pendingPromptMetricName].GetMetric() {
+		value := math.NaN()
+		switch {
+		case sample.Gauge != nil:
+			value = sample.Gauge.GetValue()
+		case sample.Untyped != nil:
+			value = sample.Untyped.GetValue()
+		}
+		var state string
+		labels := make([]string, 0, len(sample.GetLabel()))
+		for _, label := range sample.GetLabel() {
+			if label.GetName() == pendingPromptStateLabel {
+				state = label.GetValue()
+			}
+			labels = append(labels, label.GetName()+pendingPromptLabelsSplit+label.GetValue())
+		}
+		slices.Sort(labels)
+		id := strings.Join(labels, pendingPromptLabelsSplit)
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || series[id] ||
+			(state != pendingPromptRunning && state != pendingPromptQueued) {
+			whole = false
+			break
+		}
+		series[id] = true
+		states[state]++
+		counts.pending += value
+	}
+	counts.hasPending = whole && states[pendingPromptRunning] > 0 && states[pendingPromptRunning] == states[pendingPromptQueued]
+	if !counts.hasPending {
+		counts.pending = 0
+	}
 	return counts, nil
+}
+
+// watchPromptWork sets whether the backend's model places requests by
+// prompt work. It takes effect with the policies that setPolicies sets next.
+func (m *enclaveMetrics) watchPromptWork(on bool) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	if m.placesByWork && !on {
+		BackendPendingPromptTokens.DeleteLabelValues(m.model, m.host)
+		BackendPromptWorkReported.DeleteLabelValues(m.model, m.host)
+	}
+	m.placesByWork = on
+}
+
+// publishPromptWork exports the backend's prompt work for a model that
+// places requests by it: the figure while the backend has one, and whether
+// it has one.
+func (m *enclaveMetrics) publishPromptWork() {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	if !m.placesByWork {
+		return
+	}
+	pending, _, unusable := m.prompts.pending(time.Now())
+	if unusable != "" {
+		BackendPendingPromptTokens.DeleteLabelValues(m.model, m.host)
+		BackendPromptWorkReported.WithLabelValues(m.model, m.host).Set(0)
+		return
+	}
+	BackendPendingPromptTokens.WithLabelValues(m.model, m.host).Set(pending)
+	BackendPromptWorkReported.WithLabelValues(m.model, m.host).Set(1)
 }
 
 func (m *enclaveMetrics) supportsSample(counts requestCounts) bool {
