@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/tinfoilsh/confidential-model-router/cacheroute"
 	"github.com/tinfoilsh/confidential-model-router/config"
 )
@@ -57,28 +59,34 @@ func TestCacheRoutePoolCarriesPendingPromptTokens(t *testing.T) {
 	}
 }
 
-func TestPromptWorkCapReplacesTheInFlightCapAtSelection(t *testing.T) {
-	m := newTieredTestModel()
-	primary, spill, policy := m.ReservationPools(Caller{OrgID: reservationOverloadOrg})
-	cap := 0
-	m.CacheRoute = &config.CacheRouteConfig{MaxInflightDelta: &cap, KeyByConversation: true, MaxPendingPromptTokens: 1000}
-	m.Enclaves["warm"].inflight.Store(1)
-	selected := func() string {
-		t.Helper()
-		enclave, _, _, _, _ := m.SelectServing([]string{"warm", "sibling"}, true, primary, spill, policy)
-		defer enclave.ReleaseDispatch()
-		return enclave.host
+// TestBurstInsideOnePollStaysWithinTheInFlightCap selects the first turns of
+// one conversation that arrive together: all decided on one snapshot, which
+// shows no pending prompt work, and none is released.
+func TestBurstInsideOnePollStaysWithinTheInFlightCap(t *testing.T) {
+	const burst, delta = 12, 1
+	m := newTestModel("a", "b", "c")
+	inflightDelta := delta
+	m.CacheRoute = &config.CacheRouteConfig{Mode: "enforced", MinPromptBytes: 1, KeyByConversation: true, MaxPendingPromptTokens: 1000, MaxInflightDelta: &inflightDelta}
+	for _, enclave := range m.Enclaves {
+		enclave.metrics.updateLatest(requestCounts{hasWaiting: true, hasPending: true}, time.Now())
 	}
+	shadow := cacheroute.NewShadow(prometheus.NewRegistry())
+	defer shadow.Close()
+	settings := m.CacheRouteSettings()
+	body := map[string]any{"messages": []any{map[string]any{"role": "user", "content": "one conversation"}}}
+	req := cacheroute.ExtractRequest(body, "/v1/chat/completions", "salt", settings)
 
-	if got := selected(); got != "sibling" {
-		t.Fatalf("a replica without a figure must keep the in-flight cap: selected %s", got)
+	decision := shadow.Decide("test-model", req, m.CacheRoutePool(), settings)
+	for range burst {
+		if enclave, _, _, _, _ := m.SelectServing(decision.Order, true, nil, nil, m.Overload); enclave == nil {
+			t.Fatal("no replica selected")
+		}
 	}
-	m.Enclaves["warm"].metrics.updateLatest(requestCounts{hasWaiting: true, hasRunning: true, hasPending: true}, time.Now())
-	if got := selected(); got != "warm" {
-		t.Fatalf("the in-flight count must not move a request from a replica judged by its pending prompt tokens: selected %s", got)
+	least, most := burst, 0
+	for _, c := range m.CacheRoutePool().Candidates {
+		least, most = min(least, c.InFlight), max(most, c.InFlight)
 	}
-	m.CacheRoute.MaxPendingPromptTokens = 0
-	if got := selected(); got != "sibling" {
-		t.Fatalf("a model without the prompt-work cap must keep the in-flight cap: selected %s", got)
+	if most-least > delta+1 {
+		t.Fatalf("a burst of %d left one replica %d requests deeper than another, beyond the in-flight cap of %d", burst, most-least, delta)
 	}
 }

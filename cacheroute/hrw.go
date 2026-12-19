@@ -162,12 +162,12 @@ func inFlightLimit(ranked []Candidate, delta int) int {
 }
 
 // withinCap reports whether the load cap allows the candidate for the
-// request. A replica with a fresh figure of pending prompt tokens is judged
-// by that figure against the request's bound, when it has one; any other by
-// its in-flight count against limit.
+// request: its in-flight count is within limit and, when the request has a
+// bound and the replica a fresh figure of pending prompt tokens, that figure
+// is within the bound as well.
 func (req *Request) withinCap(c Candidate, limit int) bool {
-	if req.pendingBound > 0 && c.PendingKnown {
-		return c.PendingTokens <= req.pendingBound
+	if req.pendingBound > 0 && c.PendingKnown && c.PendingTokens > req.pendingBound {
+		return false
 	}
 	return c.InFlight <= limit
 }

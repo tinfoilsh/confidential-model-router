@@ -49,12 +49,6 @@ type CacheRouteConfig struct {
 	MaxPendingPromptTokens int `yaml:"max_pending_prompt_tokens,omitempty"`
 }
 
-// CapsByPromptWork reports whether the model's load cap reads pending prompt
-// tokens where a replica reports them.
-func (c *CacheRouteConfig) CapsByPromptWork() bool {
-	return c != nil && c.KeyByConversation && c.MaxPendingPromptTokens > 0
-}
-
 // conversationInflightDelta is the load cap of a model that keys by
 // conversation and names none: without a cap, one busy conversation would
 // keep all its requests on one replica.

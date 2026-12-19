@@ -148,7 +148,7 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	// A conversation's replica follows from its key, so no move is kept.
 	s.StayAfterMove = c.StayAfterMove && !c.KeyByConversation
 	s.KeyByConversation = c.KeyByConversation
-	if c.CapsByPromptWork() {
+	if c.KeyByConversation && c.MaxPendingPromptTokens > 0 {
 		s.MaxPendingTokens = c.MaxPendingPromptTokens
 	}
 	return s
@@ -245,12 +245,14 @@ func ExtractRequest(body map[string]any, path, salt string, s Settings) (req *Re
 			user = nil
 		}
 		req.Key, req.conversation = deriveKeys(s.Secret, salt, promptCacheKey, tools, system, user)
-		req.pendingBound = s.MaxPendingTokens
-		if s.MaxPendingTokens > 0 && laterTurn(body, path) {
-			// The replica the keys point to is taken to hold the prompt, so
-			// the request leaves it only when the wait there exceeds
-			// computing the whole prompt elsewhere.
-			req.pendingBound += req.PromptTokens()
+		if req.conversation != nil && s.MaxPendingTokens > 0 {
+			req.pendingBound = s.MaxPendingTokens
+			if laterTurn(body, path) {
+				// The replica the keys point to is taken to hold the prompt,
+				// so the request leaves it only when the wait there exceeds
+				// computing the whole prompt elsewhere.
+				req.pendingBound += req.PromptTokens()
+			}
 		}
 	default:
 		req.Outcome = OutcomeKeyed
