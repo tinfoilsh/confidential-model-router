@@ -63,13 +63,13 @@ Policies reload without a restart.
 
 ## Placement by prompt work
 
-`cache_route.place_by_prompt_work` makes an `enforced` pool place requests
-by the prompt tokens that its replicas have still to compute: a large
-uncached prompt where the least prompt work waits, a light request where it
-does not wait behind one. With `observe` the router computes each request's
-placement and counts it, and moves no request: each goes to the replica it
-has without the setting. The setting is off by default, any other value is
-off and logged as unrecognized, and older routers ignore it.
+`cache_route.place_by_prompt_work: observe` makes an `enforced` pool compute
+where the prompt tokens that its replicas have still to compute would place
+each request: a large uncached prompt where the least prompt work waits, a
+light request where it does not wait behind one. The router counts the
+placement and moves no request: each goes to the replica it has without the
+setting. The setting is off by default, any other value is off and logged as
+unrecognized, and older routers ignore it.
 
 ```yaml
 cache_route:
