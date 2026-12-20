@@ -591,7 +591,6 @@ func TestPromptWorkCap(t *testing.T) {
 	cfg.MaxPendingTokens = margin
 	first := ExtractRequest(harnessBody("sys", "conversation"), "/v1/chat/completions", testSalt, cfg)
 	later := ExtractRequest(harnessBody("sys", "conversation", "follow-up"), "/v1/chat/completions", testSalt, cfg)
-	own := later.PromptTokens()
 	order := s.Decide(model, first, pendingBy(nil), cfg).Order
 	home, next, last := order[0], order[1], order[2]
 	check := func(why string, req *Request, pool Pool, want string, demoted bool) {
@@ -603,8 +602,7 @@ func TestPromptWorkCap(t *testing.T) {
 
 	check("a first turn stays within the margin", first, pendingBy(map[string]int{home: margin}), home, false)
 	check("a first turn leaves beyond the margin", first, pendingBy(map[string]int{home: margin + 1}), next, true)
-	check("a later turn adds its own prompt to the margin", later, pendingBy(map[string]int{home: margin + own}), home, false)
-	check("a later turn leaves when the wait exceeds its own prompt", later, pendingBy(map[string]int{home: margin + own + 1}), next, true)
+	check("a later turn stays whatever its replica has pending", later, pendingBy(map[string]int{home: 3000 * margin}), home, false)
 	check("every replica over the bound, the least pending serves", first, pendingBy(map[string]int{home: 3000 * margin, next: 60 * margin, last: 500 * margin}), next, true)
 
 	// at is the pool with home's requests in flight and whether its figure

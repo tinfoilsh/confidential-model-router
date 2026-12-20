@@ -130,9 +130,9 @@ the engine's `vllm:remaining_uncached_prefill_tokens` summed over its running
 and queued requests at each metrics poll. The replica must be within
 `max_inflight_delta` as before and, for a first turn, whose history holds
 only the caller's messages, have no more pending tokens than the member's
-value. For a later turn the bound is that value plus the request's own
-prompt: a conversation leaves its replica only when the wait there exceeds
-computing its prompt again elsewhere. When every replica within the in-flight
+value. A later turn has no such bound: its replica holds its prompt, and an
+engine that prefills long prompts in parts computes the short rest beside
+its pending work. When every replica within the in-flight
 cap is over the bound, the one of them with the least pending serves. The
 bound decides the replica a request takes first; where it goes when a tier
 or a retry moves it on follows the in-flight cap alone.
