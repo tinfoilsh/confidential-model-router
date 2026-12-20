@@ -1144,6 +1144,9 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		} else if cacheRouteReq != nil {
 			cacheRouteShadow.Observe(modelName, cacheRouteReq, model.CacheRoutePoolIn(poolPrimary), enclave.String(), cacheRouteSettings)
 		}
+		// The request counts as in flight for its conversation key until it
+		// ends: many requests at once under one key are not one conversation.
+		defer cacheRouteShadow.Begin(modelName, cacheRouteReq)()
 
 		// A claimed recovery probe travels with its request, so the
 		// enclave's outcome handlers can tell an owner's cancellation

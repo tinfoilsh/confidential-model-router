@@ -37,22 +37,24 @@ func TestMetricContract(t *testing.T) {
 	RandomMatchTotal.WithLabelValues(model)
 	LoadDemotionsTotal.WithLabelValues(model)
 	PromptBoundMovesTotal.WithLabelValues(model)
+	HotConversationPicksTotal.WithLabelValues(model)
 
 	want := map[string][]string{
-		"router_cache_route_requests_total":           {"model", "outcome"},
-		"router_cache_route_reuse_total":              {"model", "outcome"},
-		"router_cache_route_reuse_prompt_bytes_total": {"model", "outcome"},
-		"router_cache_route_picks_total":              {"model", "enclave", "r"},
-		"router_cache_route_random_match_total":       {"model"},
-		"router_cache_route_load_demotions_total":     {"model"},
-		"router_cache_route_prompt_bound_moves_total": {"model"},
-		"router_cache_route_repeat_interval_seconds":  {"model"},
-		"router_cache_route_key_rpm":                  {"model"},
-		"router_cache_route_key_evictions_total":      {"model", "reason"},
-		"router_cache_route_compute_seconds":          {},
-		"router_cache_route_pool_info":                {"model", "pool_hash"},
-		"router_cache_route_mode":                     {"model", "mode"},
-		"router_cache_route_tracked_keys":             {"model", "enclave", "r"},
+		"router_cache_route_requests_total":               {"model", "outcome"},
+		"router_cache_route_reuse_total":                  {"model", "outcome"},
+		"router_cache_route_reuse_prompt_bytes_total":     {"model", "outcome"},
+		"router_cache_route_picks_total":                  {"model", "enclave", "r"},
+		"router_cache_route_random_match_total":           {"model"},
+		"router_cache_route_load_demotions_total":         {"model"},
+		"router_cache_route_prompt_bound_moves_total":     {"model"},
+		"router_cache_route_hot_conversation_picks_total": {"model"},
+		"router_cache_route_repeat_interval_seconds":      {"model"},
+		"router_cache_route_key_rpm":                      {"model"},
+		"router_cache_route_key_evictions_total":          {"model", "reason"},
+		"router_cache_route_compute_seconds":              {},
+		"router_cache_route_pool_info":                    {"model", "pool_hash"},
+		"router_cache_route_mode":                         {"model", "mode"},
+		"router_cache_route_tracked_keys":                 {"model", "enclave", "r"},
 	}
 
 	// The static metrics live on the default registerer (promauto); the

@@ -99,6 +99,18 @@ var (
 		[]string{"model"},
 	)
 
+	// HotConversationPicksTotal counts keyed requests placed as if they
+	// named no conversation, because their conversation key was busier than
+	// one conversation. Recorded at landing on a replica of the ranked
+	// pool, for enforced decisions and shadow simulations alike.
+	HotConversationPicksTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "router_cache_route_hot_conversation_picks_total",
+			Help: "Keyed requests spread over their set because their conversation key had requests in flight and a rate at or above the split threshold",
+		},
+		[]string{"model"},
+	)
+
 	// RepeatIntervalSeconds measures time between sightings of a key.
 	// Buckets straddle every plausible retention window.
 	RepeatIntervalSeconds = promauto.NewHistogramVec(
