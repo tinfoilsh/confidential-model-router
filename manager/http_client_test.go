@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -205,5 +206,24 @@ func TestInflightBodyCloseIdempotent(t *testing.T) {
 	}
 	if got := e.inflight.Load(); got != 0 {
 		t.Fatalf("in-flight = %d, want 0", got)
+	}
+}
+
+type closeCounter struct {
+	io.Reader
+	closed int
+}
+
+func (c *closeCounter) Close() error { c.closed++; return nil }
+
+func TestEndOnCloseEndsTheCountWithTheBody(t *testing.T) {
+	body := &closeCounter{Reader: strings.NewReader("answer")}
+	ended := 0
+	wrapped := endOnClose{body, func() { ended++ }}
+	if got, _ := io.ReadAll(wrapped); string(got) != "answer" || ended != 0 {
+		t.Fatalf("reading the body must not end the count: read %q, ended %d", got, ended)
+	}
+	if err := wrapped.Close(); err != nil || ended != 1 || body.closed != 1 {
+		t.Fatalf("closing must end the count and close the body once: err %v, ended %d, closed %d", err, ended, body.closed)
 	}
 }

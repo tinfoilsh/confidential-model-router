@@ -213,6 +213,9 @@ type Request struct {
 	// one conversation (see Shadow.hotLocked): the request is then placed
 	// as if it named no conversation.
 	hot bool
+	// begun is set by Shadow.Begin while the request is counted among the
+	// requests in flight of its conversation key.
+	begun bool
 	// boundMoved is set by pick when the bound gave the request another
 	// replica than the in-flight cap alone would have.
 	boundMoved bool

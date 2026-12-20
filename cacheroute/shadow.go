@@ -74,6 +74,9 @@ type Shadow struct {
 	// talks holds the conversation keys of requests in flight and of the
 	// last talkRetention, by model and key (see hotLocked).
 	talks map[string]*talk
+	// talkOrder lists the keys of talks by last arrival, latest first, so
+	// the sweeper drops idle ones from the back in bounded chunks.
+	talkOrder *list.List
 
 	now  func() time.Time
 	done chan struct{}
@@ -135,6 +138,7 @@ type talk struct {
 	rateWindow
 	inFlight int
 	lastSeen time.Time
+	elem     *list.Element // in Shadow.talkOrder
 }
 
 // Option configures a Shadow.
@@ -155,13 +159,14 @@ func WithMaxKeys(n int) Option {
 // sweeper. Close stops the sweeper.
 func NewShadow(reg prometheus.Registerer, opts ...Option) *Shadow {
 	s := &Shadow{
-		entries: make(map[string]*entry),
-		lists:   make(map[time.Duration]*list.List),
-		counts:  make(map[group]int),
-		talks:   make(map[string]*talk),
-		maxKeys: DefaultMaxKeys,
-		now:     time.Now,
-		done:    make(chan struct{}),
+		entries:   make(map[string]*entry),
+		lists:     make(map[time.Duration]*list.List),
+		counts:    make(map[group]int),
+		talks:     make(map[string]*talk),
+		talkOrder: list.New(),
+		maxKeys:   DefaultMaxKeys,
+		now:       time.Now,
+		done:      make(chan struct{}),
 	}
 	for _, o := range opts {
 		o(s)
@@ -325,9 +330,6 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 	if req.boundMoved {
 		PromptBoundMovesTotal.WithLabelValues(model).Inc()
 	}
-	if req.hot {
-		HotConversationPicksTotal.WithLabelValues(model).Inc()
-	}
 
 	// A breaker probe serves from outside the ranked membership (health
 	// beats cache), so the dispatch was not a random draw from the
@@ -339,6 +341,9 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 	// keyed − picks measures health-forced dispatch volume.
 	if !hostIn(pool.Candidates, actualHost) {
 		return
+	}
+	if req.hot {
+		HotConversationPicksTotal.WithLabelValues(model).Inc()
 	}
 	if d != nil || cfg.Mode == ModeEnforced {
 		// The landing is the cache-aware pick (modulo overload spill), so
@@ -635,16 +640,20 @@ func (s *Shadow) Begin(model string, req *Request) (end func()) {
 		if len(s.talks) >= s.maxKeys {
 			return func() {}
 		}
-		t = &talk{}
+		t = &talk{elem: s.talkOrder.PushFront(tableKey)}
 		s.talks[tableKey] = t
+	} else {
+		s.talkOrder.MoveToFront(t.elem)
 	}
 	now := s.now()
 	t.bumpRate(now)
 	t.lastSeen = now
 	t.inFlight++
+	req.begun = true
 	return sync.OnceFunc(func() {
 		s.mu.Lock()
 		t.inFlight--
+		req.begun = false
 		s.mu.Unlock()
 	})
 }
@@ -661,13 +670,22 @@ func (s *Shadow) hot(model string, req *Request, cfg Settings) bool {
 // one conversation: its requests arrive at the rate that widens a set
 // (split_threshold_rpm) or faster while another of them is in flight. A
 // conversation that is only fast sends one request after the other, and one
-// that only overlaps is slow, so both keep their replica. Caller holds s.mu.
+// that only overlaps is slow, so both keep their replica. The request itself
+// is not another one when it is decided again after it began, as on a retry.
+// Caller holds s.mu.
 func (s *Shadow) hotLocked(model string, req *Request, cfg Settings) bool {
 	if req.conversation == nil {
 		return false
 	}
 	t := s.talks[model+"\x00"+string(req.conversation[:])]
-	return t != nil && t.inFlight > 0 && t.peekRate(s.now()) >= cfg.SplitThresholdRPM
+	if t == nil {
+		return false
+	}
+	others := t.inFlight
+	if req.begun {
+		others--
+	}
+	return others > 0 && t.peekRate(s.now()) >= cfg.SplitThresholdRPM
 }
 
 // sweeper drains expired entries until Close.
@@ -709,10 +727,25 @@ func (s *Shadow) sweep() {
 				delete(s.lists, retention)
 			}
 		}
-		for key, t := range s.talks {
-			if t.inFlight == 0 && now.Sub(t.lastSeen) > talkRetention {
-				delete(s.talks, key)
+		for evicted < sweepChunk {
+			back := s.talkOrder.Back()
+			if back == nil {
+				break
 			}
+			key := back.Value.(string)
+			t := s.talks[key]
+			if now.Sub(t.lastSeen) <= talkRetention {
+				break
+			}
+			if t.inFlight > 0 {
+				// A request that outlives the retention keeps its key.
+				t.lastSeen = now
+				s.talkOrder.MoveToFront(back)
+			} else {
+				delete(s.talks, key)
+				s.talkOrder.Remove(back)
+			}
+			evicted++
 		}
 		s.mu.Unlock()
 		if evicted < sweepChunk {

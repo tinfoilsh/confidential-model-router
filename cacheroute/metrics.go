@@ -101,8 +101,8 @@ var (
 
 	// HotConversationPicksTotal counts keyed requests placed as if they
 	// named no conversation, because their conversation key was busier than
-	// one conversation. Recorded at landing, for enforced decisions and
-	// shadow simulations alike.
+	// one conversation. Recorded at landing on a replica of the ranked
+	// pool, for enforced decisions and shadow simulations alike.
 	HotConversationPicksTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "router_cache_route_hot_conversation_picks_total",

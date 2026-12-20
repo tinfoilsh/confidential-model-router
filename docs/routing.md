@@ -104,10 +104,11 @@ negative value still disables the cap.
 - A conversation key that is busier than one conversation is placed the same
   way: when its requests arrive at `split_threshold_rpm` or faster while
   another of them is in flight, a request takes the least loaded replica of
-  its set (`router_cache_route_hot_conversation_picks_total`). A conversation
+  its set that `max_inflight_delta` allows, with the same fallback
+  (`router_cache_route_hot_conversation_picks_total`). A conversation
   that is only fast sends one request after the other, and one that only
   overlaps is slow, so both keep their replica. Each router counts the
-  requests it dispatched itself.
+  requests it dispatched itself, the tool runtime's included.
 - When tools and system prompt do not fill a window of 1,024 bytes together,
   there is no set: the conversation key is the request's one key and ranks
   over the whole pool.
