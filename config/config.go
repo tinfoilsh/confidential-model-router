@@ -45,7 +45,7 @@ type CacheRouteConfig struct {
 	// MaxPendingPromptTokens caps a replica by the prompt tokens it has
 	// still to compute instead of by its in-flight requests, for a model
 	// that keys by conversation: it is the most a replica may have pending
-	// and take a first turn, and a later turn adds its own prompt size.
+	// and take a first turn; a later turn keeps the in-flight cap alone.
 	// Omitted or zero keeps the in-flight cap alone. See docs/routing.md.
 	MaxPendingPromptTokens int `yaml:"max_pending_prompt_tokens,omitempty"`
 }
