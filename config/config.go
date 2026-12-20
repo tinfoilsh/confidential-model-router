@@ -39,15 +39,23 @@ type CacheRouteConfig struct {
 	StayAfterMove bool `yaml:"stay_after_move,omitempty"`
 	// KeyByConversation derives two keys instead of one: tools and system
 	// prompt choose a set of replicas, and prompt_cache_key or the first
-	// user message chooses the replica inside the set. Changing it re-homes
-	// every key of the model. See docs/routing.md.
-	KeyByConversation bool `yaml:"key_by_conversation,omitempty"`
+	// user message chooses the replica inside the set. Omitted means true;
+	// false keeps the one key. A pointer so false and omitted stay
+	// distinguishable. Changing it re-homes every key of the model. See
+	// docs/routing.md.
+	KeyByConversation *bool `yaml:"key_by_conversation,omitempty"`
 	// MaxPendingPromptTokens caps a replica by the prompt tokens it has
 	// still to compute instead of by its in-flight requests, for a model
 	// that keys by conversation: it is the most a replica may have pending
 	// and take a first turn; a later turn keeps the in-flight cap alone.
 	// Omitted or zero keeps the in-flight cap alone. See docs/routing.md.
 	MaxPendingPromptTokens int `yaml:"max_pending_prompt_tokens,omitempty"`
+}
+
+// KeysByConversation reports whether the model derives a set key and a
+// conversation key, which it does unless key_by_conversation is false.
+func (c *CacheRouteConfig) KeysByConversation() bool {
+	return c != nil && (c.KeyByConversation == nil || *c.KeyByConversation)
 }
 
 // conversationInflightDelta is the load cap of a model that keys by
@@ -63,7 +71,7 @@ func (c *CacheRouteConfig) InflightDelta() int {
 		return -1
 	case c.MaxInflightDelta != nil:
 		return max(*c.MaxInflightDelta, -1)
-	case c.KeyByConversation:
+	case c.KeysByConversation():
 		return conversationInflightDelta
 	}
 	return -1

@@ -151,9 +151,9 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	}
 	s.MaxInflightDelta = c.InflightDelta()
 	// A conversation's replica follows from its key, so no move is kept.
-	s.StayAfterMove = c.StayAfterMove && !c.KeyByConversation
-	s.KeyByConversation = c.KeyByConversation
-	if c.KeyByConversation && c.MaxPendingPromptTokens > 0 {
+	s.KeyByConversation = c.KeysByConversation()
+	s.StayAfterMove = c.StayAfterMove && !s.KeyByConversation
+	if s.KeyByConversation && c.MaxPendingPromptTokens > 0 {
 		s.MaxPendingTokens = c.MaxPendingPromptTokens
 	}
 	return s
@@ -209,6 +209,13 @@ type Request struct {
 	// caps by prompt work: its text, at promptBytesPerToken, and at most
 	// maxPromptTokens.
 	promptTokens int
+	// hot is set by the tracker when the conversation key is busier than
+	// one conversation (see Shadow.hotLocked): the request is then placed
+	// as if it named no conversation.
+	hot bool
+	// begun is set by Shadow.Begin while the request is counted among the
+	// requests in flight of its conversation key.
+	begun bool
 	// boundMoved is set by pick when the bound gave the request another
 	// replica than the in-flight cap alone would have.
 	boundMoved bool

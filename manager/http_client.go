@@ -122,8 +122,23 @@ func (em *EnclaveManager) DoModelRequestJSON(ctx context.Context, modelName, pat
 		} else if ok {
 			em.cacheRouteShadow.Observe(modelName, req, pool, enclave.host, settings)
 		}
+		if ok {
+			resp.Body = endOnClose{resp.Body, em.cacheRouteShadow.Begin(modelName, req)}
+		}
 	}
 	return resp, nil
+}
+
+// endOnClose ends a request's count for its conversation key when its
+// response body is closed.
+type endOnClose struct {
+	io.ReadCloser
+	end func()
+}
+
+func (b endOnClose) Close() error {
+	b.end()
+	return b.ReadCloser.Close()
 }
 
 // cacheRouteRequest classifies one internally dispatched request for the

@@ -63,13 +63,8 @@ Policies reload without a restart.
 
 ## Keys by conversation
 
-A model has one routing key by default: tools, system prompt and first user
-message share a window of 1,024 bytes, hashed with `prompt_cache_key`. A hot
-key spreads over the first replicas of its rendezvous order, and each request
-takes the least loaded of them.
-
-`cache_route.key_by_conversation: true` derives two keys instead, in `shadow`
-and in `enforced` mode alike:
+A model with a `cache_route` block derives two keys, in `shadow` and in
+`enforced` mode alike:
 
 - The set key hashes tools and system prompt, 1,024 bytes each. The set is the
   first replicas of its rendezvous order, sized by the set's request rate
@@ -101,10 +96,23 @@ negative value still disables the cap.
   opened its conversation was keyed by the cache key and its first message,
   so the two can land on different replicas. The first 1,024 bytes of a
   completions prompt take the system prompt's place in the set key.
+- A conversation key that is busier than one conversation is placed the same
+  way: when its requests arrive at `split_threshold_rpm` or faster while
+  another of them is in flight, a request takes the least loaded replica of
+  its set that `max_inflight_delta` allows, with the same fallback
+  (`router_cache_route_hot_conversation_picks_total`). A conversation
+  that is only fast sends one request after the other, and one that only
+  overlaps is slow, so both keep their replica. Each router counts the
+  requests it dispatched itself, the tool runtime's included.
 - When tools and system prompt do not fill a window of 1,024 bytes together,
   there is no set: the conversation key is the request's one key and ranks
   over the whole pool.
 - `stay_after_move` is ignored: a conversation's replica follows from its key.
+
+`cache_route.key_by_conversation: false` keeps one routing key instead: tools,
+system prompt and first user message share a window of 1,024 bytes, hashed
+with `prompt_cache_key`. A hot key spreads over the first replicas of its
+rendezvous order, and each request takes the least loaded of them.
 
 Changing the member re-homes every key of the model. The series that describe
 keys (`router_cache_route_tracked_keys`, `router_cache_route_key_rpm`, and the
