@@ -146,7 +146,7 @@ func TestBurstInsideOnePollStaysWithinTheInFlightCap(t *testing.T) {
 	const burst, delta = 12, 1
 	m := newTestModel("a", "b", "c")
 	inflightDelta := delta
-	m.CacheRoute = &config.CacheRouteConfig{Mode: "enforced", MinPromptBytes: 1, KeyByConversation: true, MaxPendingPromptTokens: 1000, MaxInflightDelta: &inflightDelta}
+	m.CacheRoute = &config.CacheRouteConfig{Mode: "enforced", MinPromptBytes: 1, MaxPendingPromptTokens: 1000, MaxInflightDelta: &inflightDelta}
 	for _, enclave := range m.Enclaves {
 		enclave.metrics.updateLatest(requestCounts{hasWaiting: true, hasPending: true}, time.Now())
 	}
