@@ -308,7 +308,7 @@ func TestKeyByConversationKeepsNoMove(t *testing.T) {
 	s, _, _ := newTestShadow(t)
 	model := "conversation-" + t.Name()
 	four := 4
-	cfg := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: true, StayAfterMove: true, MaxInflightDelta: &four})
+	cfg := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", StayAfterMove: true, MaxInflightDelta: &four})
 	turn := func(conversation string, turns ...string) *Request {
 		return ExtractRequest(harnessBody("sys", conversation, turns...), "/v1/chat/completions", testSalt, cfg)
 	}
@@ -386,7 +386,7 @@ func TestConversationKeyUnderLoad(t *testing.T) {
 		{"a cap of four", &four, 4, 5},
 		{"cap disabled", &none, 50, -1},
 	} {
-		cfg := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: true, MaxInflightDelta: tt.cap})
+		cfg := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", MaxInflightDelta: tt.cap})
 		req := ExtractRequest(harnessBody("sys", "conversation"), "/v1/chat/completions", testSalt, cfg)
 		home := s.Decide("load-"+t.Name(), req, loadedBy(nil), cfg).Order[0]
 		if d := s.Decide("load-"+t.Name(), req, loadedBy(map[string]int{home: tt.stays}), cfg); d.Order[0] != home {
@@ -561,11 +561,15 @@ func TestSetShrinksToTheLargestSizeAskedFor(t *testing.T) {
 }
 
 func TestSettingsFromKeyByConversation(t *testing.T) {
-	if SettingsFrom(nil).KeyByConversation || SettingsFrom(&config.CacheRouteConfig{Mode: "enforced"}).KeyByConversation {
-		t.Fatal("a model must keep its one key unless it says otherwise")
+	if SettingsFrom(nil).KeyByConversation {
+		t.Fatal("a model without a cache_route block has no keys")
 	}
-	if !SettingsFrom(&config.CacheRouteConfig{Mode: "shadow", KeyByConversation: true}).KeyByConversation {
-		t.Fatal("key_by_conversation must carry through")
+	if !SettingsFrom(&config.CacheRouteConfig{Mode: "shadow"}).KeyByConversation {
+		t.Fatal("a model must key by conversation unless it says otherwise")
+	}
+	oneKey := false
+	if SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: &oneKey}).KeyByConversation {
+		t.Fatal("key_by_conversation: false must keep the one key")
 	}
 }
 
@@ -717,10 +721,11 @@ func TestPromptTokensCountText(t *testing.T) {
 }
 
 func TestSettingsFromMaxPendingPromptTokens(t *testing.T) {
-	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", MaxPendingPromptTokens: 1000}).MaxPendingTokens; got != 0 {
+	oneKey := false
+	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: &oneKey, MaxPendingPromptTokens: 1000}).MaxPendingTokens; got != 0 {
 		t.Fatalf("a model with one key must keep the in-flight cap alone, got %d", got)
 	}
-	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: true, MaxPendingPromptTokens: 1000}).MaxPendingTokens; got != 1000 {
+	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", MaxPendingPromptTokens: 1000}).MaxPendingTokens; got != 1000 {
 		t.Fatalf("max_pending_prompt_tokens must carry through, got %d", got)
 	}
 }

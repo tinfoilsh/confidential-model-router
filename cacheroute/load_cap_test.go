@@ -249,17 +249,26 @@ func TestSettingsFromStayAfterMove(t *testing.T) {
 	if SettingsFrom(nil).StayAfterMove || SettingsFrom(&config.CacheRouteConfig{Mode: "enforced"}).StayAfterMove {
 		t.Fatal("keys must go back home unless the model says they stay")
 	}
-	if !SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", StayAfterMove: true}).StayAfterMove {
+	oneKey := false
+	if !SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: &oneKey, StayAfterMove: true}).StayAfterMove {
 		t.Fatal("stay_after_move must carry through")
 	}
 }
+
+// conversationCap is the in-flight cap of a model that keys by conversation
+// and names none.
+const conversationCap = 2
 
 func TestSettingsFromMaxInflightDelta(t *testing.T) {
 	if got := SettingsFrom(nil).MaxInflightDelta; got != -1 {
 		t.Fatalf("nil config must disable the cap, got %d", got)
 	}
-	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "shadow"}).MaxInflightDelta; got != -1 {
-		t.Fatalf("omitted field must disable the cap, got %d", got)
+	oneKey := false
+	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "shadow", KeyByConversation: &oneKey}).MaxInflightDelta; got != -1 {
+		t.Fatalf("omitted field must disable the cap for a model with one key, got %d", got)
+	}
+	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "shadow"}).MaxInflightDelta; got != conversationCap {
+		t.Fatalf("omitted field must give a model that keys by conversation the cap of %d, got %d", conversationCap, got)
 	}
 	zero := 0
 	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "shadow", MaxInflightDelta: &zero}).MaxInflightDelta; got != 0 {

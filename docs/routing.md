@@ -63,13 +63,8 @@ Policies reload without a restart.
 
 ## Keys by conversation
 
-A model has one routing key by default: tools, system prompt and first user
-message share a window of 1,024 bytes, hashed with `prompt_cache_key`. A hot
-key spreads over the first replicas of its rendezvous order, and each request
-takes the least loaded of them.
-
-`cache_route.key_by_conversation: true` derives two keys instead, in `shadow`
-and in `enforced` mode alike:
+A model with a `cache_route` block derives two keys, in `shadow` and in
+`enforced` mode alike:
 
 - The set key hashes tools and system prompt, 1,024 bytes each. The set is the
   first replicas of its rendezvous order, sized by the set's request rate
@@ -113,6 +108,11 @@ negative value still disables the cap.
   there is no set: the conversation key is the request's one key and ranks
   over the whole pool.
 - `stay_after_move` is ignored: a conversation's replica follows from its key.
+
+`cache_route.key_by_conversation: false` keeps one routing key instead: tools,
+system prompt and first user message share a window of 1,024 bytes, hashed
+with `prompt_cache_key`. A hot key spreads over the first replicas of its
+rendezvous order, and each request takes the least loaded of them.
 
 Changing the member re-homes every key of the model. The series that describe
 keys (`router_cache_route_tracked_keys`, `router_cache_route_key_rpm`, and the

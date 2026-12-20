@@ -151,9 +151,9 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	}
 	s.MaxInflightDelta = c.InflightDelta()
 	// A conversation's replica follows from its key, so no move is kept.
-	s.StayAfterMove = c.StayAfterMove && !c.KeyByConversation
-	s.KeyByConversation = c.KeyByConversation
-	if c.KeyByConversation && c.MaxPendingPromptTokens > 0 {
+	s.KeyByConversation = c.KeysByConversation()
+	s.StayAfterMove = c.StayAfterMove && !s.KeyByConversation
+	if s.KeyByConversation && c.MaxPendingPromptTokens > 0 {
 		s.MaxPendingTokens = c.MaxPendingPromptTokens
 	}
 	return s
