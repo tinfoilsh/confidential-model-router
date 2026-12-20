@@ -287,7 +287,7 @@ func TestTieredSelectionHealthAndAffinityCap(t *testing.T) {
 func TestConversationKeysCapSelectionWithoutANamedCap(t *testing.T) {
 	m := newTieredTestModel()
 	primary, spill, policy := m.ReservationPools(Caller{OrgID: reservationOverloadOrg})
-	m.CacheRoute = &config.CacheRouteConfig{KeyByConversation: true}
+	m.CacheRoute = &config.CacheRouteConfig{}
 	for inflight, want := range map[int64]string{2: "warm", 3: "sibling"} {
 		m.Enclaves["warm"].inflight.Store(inflight)
 		selected, _, _, _, _ := m.SelectServing([]string{"warm", "sibling"}, true, primary, spill, policy)

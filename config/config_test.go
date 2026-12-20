@@ -202,7 +202,7 @@ models:
       min_prompt_bytes: 2048
       split_threshold_rpm: 30
       stay_after_move: true
-      key_by_conversation: true
+      key_by_conversation: false
       max_pending_prompt_tokens: 20000
   plain:
     repo: org/repo
@@ -216,7 +216,7 @@ models:
 	if cr == nil {
 		t.Fatal("cache_route block not parsed")
 	}
-	if cr.Mode != "shadow" || cr.RetentionWindowMinutes != 5 || cr.MinPromptBytes != 2048 || cr.SplitThresholdRPM != 30 || !cr.StayAfterMove || !cr.KeyByConversation || cr.MaxPendingPromptTokens != 20000 {
+	if cr.Mode != "shadow" || cr.RetentionWindowMinutes != 5 || cr.MinPromptBytes != 2048 || cr.SplitThresholdRPM != 30 || !cr.StayAfterMove || cr.KeysByConversation() || cr.MaxPendingPromptTokens != 20000 {
 		t.Fatalf("cache_route = %+v", cr)
 	}
 	if cfg.Models["plain"].CacheRoute != nil {
