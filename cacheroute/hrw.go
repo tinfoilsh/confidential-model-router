@@ -135,7 +135,8 @@ func cappedPick(ranked []Candidate, r, delta int) (host string, demoted bool) {
 }
 
 // pick chooses the request's replica among ranked, whose first r candidates
-// are its key's set. Without a conversation key it is cappedPick. With one,
+// are its key's set. Without a conversation key, or with a hot one (see
+// Shadow.hotLocked), it is cappedPick. With one,
 // it puts the set in the conversation key's rendezvous order, in place, and
 // takes the first candidate of ranked within the load cap (see withinCap): a
 // replica of the set, else the next replica of the set key's order, which
@@ -143,7 +144,7 @@ func cappedPick(ranked []Candidate, r, delta int) (host string, demoted bool) {
 // the request's bound of pending prompt tokens, the one of them with the
 // least pending serves.
 func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted bool) {
-	if req.conversation == nil {
+	if req.conversation == nil || req.hot {
 		return cappedPick(ranked, r, delta)
 	}
 	copy(ranked, rank(*req.conversation, ranked[:r]))

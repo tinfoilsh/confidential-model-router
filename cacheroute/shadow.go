@@ -35,6 +35,10 @@ const (
 	sweepChunk    = 1024
 )
 
+// talkRetention is how long the tracker keeps a conversation key that has no
+// request in flight: the span its request rate looks back.
+const talkRetention = 2 * time.Minute
+
 // Reuse classifications for ReuseTotal and ReusePromptBytesTotal.
 const (
 	// ReuseFirstSeen: key not in the table, or nothing warm for it
@@ -67,6 +71,9 @@ type Shadow struct {
 	// request path's mutex.
 	counts  map[group]int
 	maxKeys int
+	// talks holds the conversation keys of requests in flight and of the
+	// last talkRetention, by model and key (see hotLocked).
+	talks map[string]*talk
 
 	now  func() time.Time
 	done chan struct{}
@@ -88,10 +95,7 @@ type entry struct {
 	// Entries older than the retention window are pruned on touch.
 	warm map[string]time.Time
 
-	// Two-bucket sliding-window request rate.
-	windowStart time.Time
-	prevCount   int
-	curCount    int
+	rateWindow
 
 	// Last observed HRW home and replication factor, mirrored into
 	// Shadow.counts.
@@ -118,6 +122,21 @@ type entry struct {
 	elem      *list.Element
 }
 
+// rateWindow is a two-bucket sliding-window request rate.
+type rateWindow struct {
+	windowStart time.Time
+	prevCount   int
+	curCount    int
+}
+
+// talk is what the tracker knows of one conversation key: its request rate
+// and how many of its requests are in flight.
+type talk struct {
+	rateWindow
+	inFlight int
+	lastSeen time.Time
+}
+
 // Option configures a Shadow.
 type Option func(*Shadow)
 
@@ -139,6 +158,7 @@ func NewShadow(reg prometheus.Registerer, opts ...Option) *Shadow {
 		entries: make(map[string]*entry),
 		lists:   make(map[time.Duration]*list.List),
 		counts:  make(map[group]int),
+		talks:   make(map[string]*talk),
 		maxKeys: DefaultMaxKeys,
 		now:     time.Now,
 		done:    make(chan struct{}),
@@ -205,6 +225,7 @@ func (s *Shadow) Decide(model string, req *Request, pool Pool, cfg Settings) (d 
 	// this decision routes can still be rejected before dispatch, and a
 	// demotion count without a landing would diverge from every other
 	// cache-route series exactly during the overload windows it is read in.
+	req.hot = s.hot(model, req, cfg)
 	pick, demoted := req.pick(ranked, r, cfg.MaxInflightDelta)
 	// Over-cap hosts sink below every within-cap one so overload spill from
 	// the pick falls through to the key's next warm *eligible* copy instead
@@ -303,6 +324,9 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 	}
 	if req.boundMoved {
 		PromptBoundMovesTotal.WithLabelValues(model).Inc()
+	}
+	if req.hot {
+		HotConversationPicksTotal.WithLabelValues(model).Inc()
 	}
 
 	// A breaker probe serves from outside the ranked membership (health
@@ -426,6 +450,7 @@ func (s *Shadow) observeKeyed(model string, req *Request, candidates []Candidate
 		// The cap applies to the shadow pick too, so the simulated
 		// placement distribution (PicksTotal) shows what enforcement
 		// would actually do under the same settings.
+		req.hot = s.hotLocked(model, req, cfg)
 		res.pick, res.demoted = req.pick(ranked, res.r, cfg.MaxInflightDelta)
 		routed = res.pick
 	}
@@ -535,7 +560,7 @@ func (s *Shadow) evictLocked(elem *list.Element, reason string) {
 // bumpRate records one request and returns the sliding-window rate in
 // requests/minute: two fixed one-minute buckets, interpolated by position
 // within the current minute so the rate doesn't sawtooth at boundaries.
-func (e *entry) bumpRate(now time.Time) float64 {
+func (e *rateWindow) bumpRate(now time.Time) float64 {
 	minute := now.Truncate(time.Minute)
 	switch {
 	case e.windowStart.Equal(minute):
@@ -555,7 +580,7 @@ func (e *entry) bumpRate(now time.Time) float64 {
 
 // peekRate is bumpRate without the arrival: the sliding-window rate as of
 // now, aging the window forward when the minute has rolled over.
-func (e *entry) peekRate(now time.Time) float64 {
+func (e *rateWindow) peekRate(now time.Time) float64 {
 	minute := now.Truncate(time.Minute)
 	frac := now.Sub(minute).Seconds() / 60
 	switch {
@@ -595,6 +620,56 @@ func (e *entry) movedTo(now time.Time, cfg Settings) string {
 	return e.moved
 }
 
+// Begin counts a request that landed as in flight for its conversation key
+// and returns the function that ends it. It does nothing for a request
+// without a conversation key.
+func (s *Shadow) Begin(model string, req *Request) (end func()) {
+	if req == nil || req.conversation == nil {
+		return func() {}
+	}
+	tableKey := model + "\x00" + string(req.conversation[:])
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.talks[tableKey]
+	if t == nil {
+		if len(s.talks) >= s.maxKeys {
+			return func() {}
+		}
+		t = &talk{}
+		s.talks[tableKey] = t
+	}
+	now := s.now()
+	t.bumpRate(now)
+	t.lastSeen = now
+	t.inFlight++
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		t.inFlight--
+		s.mu.Unlock()
+	})
+}
+
+// hot reports whether the request's conversation key is busier than one
+// conversation (see hotLocked).
+func (s *Shadow) hot(model string, req *Request, cfg Settings) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hotLocked(model, req, cfg)
+}
+
+// hotLocked reports whether the request's conversation key is busier than
+// one conversation: its requests arrive at the rate that widens a set
+// (split_threshold_rpm) or faster while another of them is in flight. A
+// conversation that is only fast sends one request after the other, and one
+// that only overlaps is slow, so both keep their replica. Caller holds s.mu.
+func (s *Shadow) hotLocked(model string, req *Request, cfg Settings) bool {
+	if req.conversation == nil {
+		return false
+	}
+	t := s.talks[model+"\x00"+string(req.conversation[:])]
+	return t != nil && t.inFlight > 0 && t.peekRate(s.now()) >= cfg.SplitThresholdRPM
+}
+
 // sweeper drains expired entries until Close.
 func (s *Shadow) sweeper() {
 	ticker := time.NewTicker(sweepInterval)
@@ -632,6 +707,11 @@ func (s *Shadow) sweep() {
 			}
 			if l.Len() == 0 {
 				delete(s.lists, retention)
+			}
+		}
+		for key, t := range s.talks {
+			if t.inFlight == 0 && now.Sub(t.lastSeen) > talkRetention {
+				delete(s.talks, key)
 			}
 		}
 		s.mu.Unlock()

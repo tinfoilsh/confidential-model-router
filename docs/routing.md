@@ -101,6 +101,13 @@ negative value still disables the cap.
   opened its conversation was keyed by the cache key and its first message,
   so the two can land on different replicas. The first 1,024 bytes of a
   completions prompt take the system prompt's place in the set key.
+- A conversation key that is busier than one conversation is placed the same
+  way: when its requests arrive at `split_threshold_rpm` or faster while
+  another of them is in flight, a request takes the least loaded replica of
+  its set (`router_cache_route_hot_conversation_picks_total`). A conversation
+  that is only fast sends one request after the other, and one that only
+  overlaps is slow, so both keep their replica. Each router counts the
+  requests it dispatched itself.
 - When tools and system prompt do not fill a window of 1,024 bytes together,
   there is no set: the conversation key is the request's one key and ranks
   over the whole pool.

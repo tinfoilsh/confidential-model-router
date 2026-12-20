@@ -2,6 +2,7 @@ package cacheroute
 
 import (
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -721,5 +722,66 @@ func TestSettingsFromMaxPendingPromptTokens(t *testing.T) {
 	}
 	if got := SettingsFrom(&config.CacheRouteConfig{Mode: "enforced", KeyByConversation: true, MaxPendingPromptTokens: 1000}).MaxPendingTokens; got != 1000 {
 		t.Fatalf("max_pending_prompt_tokens must carry through, got %d", got)
+	}
+}
+
+func TestHotConversationKeySpreadsOverItsSet(t *testing.T) {
+	const threshold = 5
+	s, _, _ := newTestShadow(t)
+	model := "hot-" + t.Name()
+	cfg := byConversation()
+	cfg.SplitThresholdRPM = threshold
+	path := "/v1/chat/completions"
+	land := func(req *Request, pool Pool) (end func()) {
+		t.Helper()
+		d := s.Decide(model, req, pool, cfg)
+		s.ObserveLanding(model, req, d, d.Order[0], cfg)
+		return s.Begin(model, req)
+	}
+	first := func(req *Request, pool Pool) string {
+		t.Helper()
+		return s.Decide(model, req, pool, cfg).Order[0]
+	}
+
+	// Other conversations of the set raise its rate until it holds every
+	// replica, each request ending before the next.
+	for i := range 2*threshold + 1 {
+		other := ExtractRequest(harnessBody("sys", fmt.Sprintf("another conversation %d", i)), path, testSalt, cfg)
+		land(other, loadedBy(nil))()
+	}
+
+	slow := ExtractRequest(harnessBody("sys", "a slow conversation"), path, testSalt, cfg)
+	slowHome := first(slow, loadedBy(nil))
+	endSlow := land(slow, loadedBy(nil))
+	if got := first(slow, loadedBy(map[string]int{slowHome: 1})); got != slowHome {
+		t.Fatalf("a slow conversation with a request in flight must keep its replica %s, got %s", slowHome, got)
+	}
+	endSlow()
+
+	shared := ExtractRequest(harnessBody("sys", "a first message that many requests share"), path, testSalt, cfg)
+	home := first(shared, loadedBy(nil))
+	for range threshold {
+		land(shared, loadedBy(nil))()
+	}
+	busy := loadedBy(map[string]int{home: 1})
+	if got := first(shared, busy); got != home {
+		t.Fatalf("a fast conversation whose requests come one after the other must keep its replica %s, got %s", home, got)
+	}
+
+	spread := counterDelta(t, HotConversationPicksTotal, model)
+	end := land(shared, loadedBy(nil))
+	if spread() != 0 {
+		t.Fatalf("%v requests counted as spread before any overlapped", spread())
+	}
+	if got := first(shared, busy); got == home {
+		t.Fatalf("a key at the split rate with a request in flight must take the least loaded replica of its set, not %s", home)
+	}
+	land(shared, busy)()
+	if spread() != 1 {
+		t.Fatalf("%v requests counted as spread, want the one that landed while another was in flight", spread())
+	}
+	end()
+	if got := first(shared, busy); got != home {
+		t.Fatalf("with no request in flight the key must be back on its replica %s, got %s", home, got)
 	}
 }
