@@ -42,7 +42,13 @@ Configured priority requests and internal dispatches serve through overload.
 
 Metrics polling has a nominal one-second interval; slow scrapes reduce it.
 Selection reserves local in-flight load atomically so simultaneous arrivals
-respect the affinity cap. Running tiers combine the sampled count with this
+respect the affinity cap. The cap compares, for each replica, the running
+and waiting requests its engines reported at the latest sample plus the
+growth of this router's own in-flight count since that sample was requested,
+and never less than this router's own count, so the requests another router
+sent to a replica count as well. When a candidate has no fresh sample of its running
+requests, the cap compares this router's own in-flight counts for every
+candidate. Running tiers combine the sampled count with this
 router's own in-flight dispatches, so a burst that lands inside one poll
 interval still sees the reserved host reach its running limit and spill.
 The combined signal is per router, so with N replicas the instantaneous

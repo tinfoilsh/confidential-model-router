@@ -98,7 +98,7 @@ func TestPromptChargeEndsAtItsLastPoll(t *testing.T) {
 	}
 	check := func(want int, when string) {
 		t.Helper()
-		if c := enclave.cacheRouteCandidate(); c.PendingTokens != want || !c.PendingKnown {
+		if c := enclave.cacheRouteCandidate(0); c.PendingTokens != want || !c.PendingKnown {
 			t.Fatalf("%s: %d pending prompt tokens (known=%v), want %d", when, c.PendingTokens, c.PendingKnown, want)
 		}
 	}

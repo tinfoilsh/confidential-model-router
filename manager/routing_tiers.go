@@ -89,7 +89,7 @@ func (m *Model) SelectServing(order []string, claimProbes bool, primary, spill m
 	defer m.mu.Unlock()
 	enclave, claim, overloaded, retryAfter, waiting := m.selectServingLocked(order, claimProbes, primary, spill, policy, "")
 	if enclave != nil {
-		enclave.inflight.Add(1)
+		enclave.countInflight(1)
 		BackendInflight.WithLabelValues(enclave.modelName, enclave.host).Inc()
 	}
 	return enclave, claim, overloaded, retryAfter, waiting
@@ -103,7 +103,7 @@ func (m *Model) SelectRetry(failedHost string, order []string, primary, spill ma
 	if enclave == nil || overloaded {
 		return nil
 	}
-	enclave.inflight.Add(1)
+	enclave.countInflight(1)
 	BackendInflight.WithLabelValues(enclave.modelName, enclave.host).Inc()
 	return enclave
 }
@@ -169,20 +169,24 @@ func (m *Model) selectServingLocked(order []string, claimProbes bool, primary, s
 }
 
 func (m *Model) pickTierLocked(order []string, candidates []*Enclave) *Enclave {
-	fallback := candidates[rand.IntN(len(candidates))]
-	least := fallback
-	for _, enclave := range candidates {
-		if enclave.inflight.Load() < least.inflight.Load() {
-			least = enclave
+	least := rand.IntN(len(candidates))
+	fallback := candidates[least]
+	if len(order) == 0 {
+		return fallback
+	}
+	inFlight := loadCapCounts(candidates)
+	for i := range candidates {
+		if inFlight[i] < inFlight[least] {
+			least = i
 		}
 	}
 	for _, host := range order {
-		for _, enclave := range candidates {
+		for i, enclave := range candidates {
 			if enclave.host != host {
 				continue
 			}
-			if cap := m.CacheRoute.InflightDelta(); cap >= 0 && enclave.inflight.Load()-least.inflight.Load() > int64(cap) {
-				return least
+			if cap := m.CacheRoute.InflightDelta(); cap >= 0 && inFlight[i]-inFlight[least] > int64(cap) {
+				return candidates[least]
 			}
 			return enclave
 		}
