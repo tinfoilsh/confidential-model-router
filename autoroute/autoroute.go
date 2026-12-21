@@ -86,10 +86,11 @@ type Reasoning struct {
 
 // Model is one entry in the routing catalog.
 type Model struct {
-	Name       string
-	Multimodal bool
-	Scores     map[string]int
-	Reasoning  *Reasoning
+	Name               string
+	Multimodal         bool
+	FreeChatRestricted bool
+	Scores             map[string]int
+	Reasoning          *Reasoning
 }
 
 // Candidate is one (model, effort) pair the router may select.

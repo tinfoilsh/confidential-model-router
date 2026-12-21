@@ -49,6 +49,7 @@ const (
 	// defaultOverloadRetryAfterSeconds is used when the backend's queue
 	// depth does not yield a retry estimate.
 	defaultOverloadRetryAfterSeconds = 60
+	freeChatKeyPrefix                = "free_"
 )
 
 // cacheSaltIdentity anchors cache partitioning to an access token's claimed
@@ -442,7 +443,11 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 
 	var chosen autoroute.Candidate
 	eligible, healthy := false, false
+	freeChat := strings.HasPrefix(manager.BearerToken(header.Get("Authorization")), freeChatKeyPrefix)
 	for i, candidate := range ranked {
+		if freeChat && candidate.Model.FreeChatRestricted {
+			continue
+		}
 		caller, err := callerForModel(candidate.Model.Name)
 		if err != nil {
 			return "", err

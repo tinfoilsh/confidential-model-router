@@ -651,6 +651,25 @@ func allHealthy(models []autoroute.Model) map[string]bool {
 	return healthy
 }
 
+func TestAutoSkipsRestrictedModelsOnlyForFreeChat(t *testing.T) {
+	models := autoTestCatalog()
+	models[0].FreeChatRestricted = true
+	catalog := fakeCatalog{models: models, healthy: allHealthy(models)}
+	for _, tc := range []struct{ token, want string }{
+		{"bearer  free_chat", "smart-vision"},
+		{"Bearer tk_paid", "smart-text"},
+	} {
+		header := http.Header{}
+		header.Set("Authorization", tc.token)
+		header.Set(autoroute.IntelligenceHeader, "100")
+		body := map[string]any{"model": "auto"}
+		got, err := resolveAutoModel(catalog, header, "/v1/chat/completions", body, autoTestOrg(""))
+		if err != nil || got != tc.want || body["model"] != tc.want {
+			t.Fatalf("resolved %q, body %v, error %v; want %s", got, body, err, tc.want)
+		}
+	}
+}
+
 func TestResolveAutoModel_HeaderPicksModelAndEffort(t *testing.T) {
 	catalog := fakeCatalog{models: autoTestCatalog(), healthy: allHealthy(autoTestCatalog())}
 	header := http.Header{}

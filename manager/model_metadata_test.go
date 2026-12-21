@@ -14,6 +14,7 @@ func TestModelIntelligenceJSONAndLookup(t *testing.T) {
 			"id": "scored-model",
 			"type": "chat",
 			"intelligence": {"low": 30, "high": 42},
+			"free_chat_restricted": true,
 			"reasoning_params": {
 				"params": {
 					"/v1/chat/completions": {
@@ -45,7 +46,7 @@ func TestModelIntelligenceJSONAndLookup(t *testing.T) {
 
 	em := &EnclaveManager{}
 	intelligence := map[string]ModelIntelligence{
-		"scored-model": {Scores: entry.Intelligence, Reasoning: entry.ReasoningParams},
+		"scored-model": {Scores: entry.Intelligence, Reasoning: entry.ReasoningParams, FreeChatRestricted: entry.FreeChatRestricted},
 		"vision-model": {Scores: map[string]int{"on": 20}},
 	}
 	em.modelIntelligence.Store(&intelligence)
@@ -68,6 +69,9 @@ func TestModelIntelligenceJSONAndLookup(t *testing.T) {
 	}
 	if catalog[0].Multimodal || !catalog[1].Multimodal {
 		t.Fatalf("multimodal flags not joined onto catalog: %v, %v", catalog[0].Multimodal, catalog[1].Multimodal)
+	}
+	if !catalog[0].FreeChatRestricted || catalog[1].FreeChatRestricted {
+		t.Fatal("free chat restrictions did not reach the routing catalog")
 	}
 	if catalog[0].Reasoning == nil || catalog[0].Reasoning.EffortMap["high"] != "max" {
 		t.Fatalf("reasoning params not carried into catalog: %+v", catalog[0].Reasoning)

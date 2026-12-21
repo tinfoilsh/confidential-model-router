@@ -34,17 +34,19 @@ type ModelPricing struct {
 // reasoning setting a client can select (off, on, low, medium, high), and how
 // to apply that setting to a request.
 type ModelIntelligence struct {
-	Scores    map[string]int
-	Reasoning *autoroute.Reasoning
+	Scores             map[string]int
+	Reasoning          *autoroute.Reasoning
+	FreeChatRestricted bool
 }
 
 type openAIModelEntry struct {
-	ID              string               `json:"id"`
-	Multimodal      bool                 `json:"multimodal"`
-	Type            string               `json:"type"`
-	Pricing         *ModelPricing        `json:"pricing"`
-	Intelligence    map[string]int       `json:"intelligence"`
-	ReasoningParams *autoroute.Reasoning `json:"reasoning_params"`
+	ID                 string               `json:"id"`
+	Multimodal         bool                 `json:"multimodal"`
+	Type               string               `json:"type"`
+	Pricing            *ModelPricing        `json:"pricing"`
+	Intelligence       map[string]int       `json:"intelligence"`
+	ReasoningParams    *autoroute.Reasoning `json:"reasoning_params"`
+	FreeChatRestricted bool                 `json:"free_chat_restricted"`
 }
 
 type openAIModelsList struct {
@@ -96,10 +98,11 @@ func (em *EnclaveManager) AutoRouteCatalog() []autoroute.Model {
 	catalog := make([]autoroute.Model, 0, len(*intelligence))
 	for name, entry := range *intelligence {
 		catalog = append(catalog, autoroute.Model{
-			Name:       name,
-			Multimodal: em.IsMultimodal(name),
-			Scores:     entry.Scores,
-			Reasoning:  entry.Reasoning,
+			Name:               name,
+			Multimodal:         em.IsMultimodal(name),
+			Scores:             entry.Scores,
+			Reasoning:          entry.Reasoning,
+			FreeChatRestricted: entry.FreeChatRestricted,
 		})
 	}
 	sort.Slice(catalog, func(i, j int) bool { return catalog[i].Name < catalog[j].Name })
@@ -179,7 +182,7 @@ func (em *EnclaveManager) refreshModelMetadata() {
 				continue
 			}
 			if validIntelligence(e.Intelligence) {
-				intelligence[e.ID] = ModelIntelligence{Scores: e.Intelligence, Reasoning: e.ReasoningParams}
+				intelligence[e.ID] = ModelIntelligence{Scores: e.Intelligence, Reasoning: e.ReasoningParams, FreeChatRestricted: e.FreeChatRestricted}
 			}
 			if e.Multimodal {
 				em.multimodalModels.Store(e.ID, struct{}{})
