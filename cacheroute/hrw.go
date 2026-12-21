@@ -59,40 +59,59 @@ func rank(key Key, candidates []Candidate) []Candidate {
 	return ranked
 }
 
-// A replica's weight stays within these factors of the pool's median speed,
+// A replica's weight stays within these factors of the pool's typical speed,
 // so one engine's figure can neither empty a replica nor hand it the pool.
 const (
 	minRelativeSpeed = 0.5
 	maxRelativeSpeed = 4.0
 )
 
-// speedWeights returns each candidate's share of keys by host: its speed,
-// held within the bounds around the median of the known speeds, and that
-// median for a replica whose speed is unknown. Nil when no speed is known or
-// the weights are all equal: the ranking is then the unweighted one.
-func speedWeights(candidates []Candidate) map[string]float64 {
-	known := make([]float64, 0, len(candidates))
+// typicalSpeed is the geometric mean of the known speeds, zero when none is
+// known. Unlike a median it moves a little when one replica's speed changes
+// or a replica comes or goes, also in a pool of two kinds of GPU in equal
+// numbers, where a median would jump from one kind to the other.
+func typicalSpeed(candidates []Candidate) float64 {
+	sum, known := 0.0, 0
 	for _, c := range candidates {
-		if c.Speed > 0 && !math.IsInf(c.Speed, 0) {
-			known = append(known, c.Speed)
+		if c.speedKnown() {
+			sum += math.Log(c.Speed)
+			known++
 		}
 	}
-	if len(known) == 0 {
+	if known == 0 {
+		return 0
+	}
+	return math.Exp(sum / float64(known))
+}
+
+// speedKnown reports whether the replica has a usable speed.
+func (c Candidate) speedKnown() bool {
+	return c.Speed > 0 && !math.IsInf(c.Speed, 0)
+}
+
+// speedWeights returns each candidate's share of keys by host: its speed,
+// held within the bounds around the pool's typical speed, and that typical
+// speed for a replica whose own is unknown. A known speed within the bounds
+// is the replica's weight whatever the other replicas report; only a replica
+// counted as typical, or held at a bound, follows the typical speed. Nil
+// when no speed is known or the known ones are all equal: the ranking is
+// then the unweighted one.
+func speedWeights(candidates []Candidate) map[string]float64 {
+	typical := typicalSpeed(candidates)
+	if typical == 0 {
 		return nil
 	}
-	slices.Sort(known)
-	median := known[len(known)/2]
 	weights := make(map[string]float64, len(candidates))
-	equal := true
+	lowest, highest := math.Inf(1), math.Inf(-1)
 	for _, c := range candidates {
-		w := median
-		if c.Speed > 0 && !math.IsInf(c.Speed, 0) {
-			w = min(max(c.Speed, median*minRelativeSpeed), median*maxRelativeSpeed)
+		w := typical
+		if c.speedKnown() {
+			w = min(max(c.Speed, typical*minRelativeSpeed), typical*maxRelativeSpeed)
+			lowest, highest = min(lowest, c.Speed), max(highest, c.Speed)
 		}
 		weights[c.Host] = w
-		equal = equal && w == median
 	}
-	if equal {
+	if lowest == highest {
 		return nil
 	}
 	return weights
@@ -105,8 +124,8 @@ const hashFractionBits = 52
 
 // weightedScore is a replica's rendezvous score under a share weight, by the
 // logarithmic method: a key ranks each replica first with a probability
-// proportional to its weight, and a change of one weight moves keys only to
-// or from that replica.
+// proportional to its weight, and a change of one weight moves the first
+// rank of keys only to or from that replica.
 func weightedScore(hash uint64, weight float64) float64 {
 	// The hash's top bits as a fraction strictly inside (0, 1).
 	u := (float64(hash>>(64-hashFractionBits)) + 0.5) / (1 << hashFractionBits)

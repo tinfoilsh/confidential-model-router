@@ -179,13 +179,20 @@ engines started (`vllm:request_prefill_kv_computed_tokens` and
 covers the whole life of the engines, so it moves slowly, needs no window,
 and reads the same on every router. A replica whose engines have computed
 under 1,000,000 prompt tokens, that exports no such sums, or whose model has
-no overload policy to start the poll, counts as the median of the others. A
-weight stays between half and four times that median. A pool with no known
-speed, or with equal ones, ranks exactly as without the member.
+no overload policy to start the poll, counts as typical: the geometric mean
+of the known speeds, which moves little when one replica changes or leaves,
+also in a pool of two kinds of GPU. A weight stays between half and four
+times that typical speed. A pool with no known speed, or with equal ones,
+ranks exactly as without the member.
 
 The weights enter the rendezvous order of the set key and of the conversation
 key alike: a key ranks a replica first with a probability proportional to its
-weight, and a weight that changes moves keys only to or from that replica.
+weight. In one order, a weight that changes moves first ranks only to or from
+that replica. A conversation in a set of several replicas can also move
+between two other replicas, when the change puts a replica into its set or
+takes one out. A replica's own speed is its weight whatever the others
+report; a replica that counts as typical, or is held at a bound, follows the
+typical speed as it moves.
 The load cap still compares requests in flight as they are.
 
 | `speed_weights` | Effect |
@@ -197,11 +204,13 @@ The load cap still compares requests in flight as they are.
 `router_cache_route_speed_homes_total{model,outcome}` counts landed keyed
 requests while the member is `shadow` or `enforced`: `moved` when the weights
 rest the key on another replica than the unweighted order, `same` otherwise.
-In `shadow` its `moved` share is the share of requests that enforcing would
-send to a replica that does not hold their prompt yet. Enforcing, or going
-back, costs those keys one cold request each.
+A request whose conversation key is spread over its set counts by the set's
+first replica. In `shadow` its `moved` share is the share of requests whose
+replica by the weights differs from the one they have; it does not tell
+whether that replica already holds their prompt. Enforcing, or going back,
+costs a key a cold request when its new replica does not.
 `router_backend_prefill_speed{model,enclave}` is the speed the router reads
-for a replica, with no series while it counts as the median.
+for a replica, with no series while it counts as typical.
 
 The speed is the engine's own, so it does not see how far a replica is from
 the router.

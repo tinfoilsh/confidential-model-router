@@ -54,17 +54,66 @@ func TestSpeedWeights(t *testing.T) {
 		}
 	}
 
-	w := speedWeights(withSpeeds("a", fastSpeed, "b", slowSpeed, "c", slowSpeed, "d", 0.0))
-	want := map[string]float64{"a": fastSpeed, "b": slowSpeed, "c": slowSpeed, "d": slowSpeed}
-	for host, weight := range want {
+	pool := withSpeeds("a", fastSpeed, "b", slowSpeed, "c", slowSpeed, "d", 0.0)
+	w := speedWeights(pool)
+	for host, weight := range map[string]float64{"a": fastSpeed, "b": slowSpeed, "c": slowSpeed} {
 		if w[host] != weight {
-			t.Fatalf("weight of %s = %v, want %v (an unknown speed counts as the median): %v", host, w[host], weight, w)
+			t.Fatalf("weight of %s = %v, want its own speed %v: %v", host, w[host], weight, w)
 		}
 	}
+	if w["d"] != typicalSpeed(pool) || w["d"] <= slowSpeed || w["d"] >= fastSpeed {
+		t.Fatalf("a replica without a speed weighs %v, want the pool's typical %v, between the slow and the fast: %v", w["d"], typicalSpeed(pool), w)
+	}
 
-	w = speedWeights(withSpeeds("a", slowSpeed*100, "b", slowSpeed/100, "c", slowSpeed, "d", slowSpeed, "e", slowSpeed))
-	if w["a"] != slowSpeed*maxRelativeSpeed || w["b"] != slowSpeed*minRelativeSpeed {
-		t.Fatalf("weights must stay within the bounds around the median: %v", w)
+	pool = withSpeeds("a", slowSpeed*100, "b", slowSpeed/100, "c", slowSpeed, "d", slowSpeed, "e", slowSpeed)
+	w, typical := speedWeights(pool), typicalSpeed(pool)
+	if w["a"] != typical*maxRelativeSpeed || w["b"] != typical*minRelativeSpeed {
+		t.Fatalf("weights must stay within the bounds around the typical speed %v: %v", typical, w)
+	}
+}
+
+// TestSpeedWeightsOfKnownReplicasIgnoreTheOthers pins which weights follow
+// the pool: one replica's new speed moves the typical speed, and with it the
+// weight of a replica with no speed of its own, but no other known replica's.
+func TestSpeedWeightsOfKnownReplicasIgnoreTheOthers(t *testing.T) {
+	pool := func(d float64) []Candidate {
+		return withSpeeds("a", fastSpeed, "b", slowSpeed, "c", slowSpeed*0.9, "d", d, "e", 0.0)
+	}
+	before, after := speedWeights(pool(slowSpeed*0.8)), speedWeights(pool(fastSpeed))
+	if before["e"] == after["e"] {
+		t.Fatalf("the typical speed did not move (%v then %v): the test pins nothing", before["e"], after["e"])
+	}
+	for _, host := range []string{"a", "b", "c"} {
+		if before[host] != after[host] {
+			t.Fatalf("weight of %s went from %v to %v when only d's speed changed", host, before[host], after[host])
+		}
+	}
+}
+
+// bimodalStep is the most the typical speed may move when one of 29
+// replicas leaves a pool of two kinds of GPU in nearly equal numbers. The
+// kinds differ by a factor of two, which is what a median would move by.
+const bimodalStep = 0.05
+
+// TestTypicalSpeedHoldsInAPoolOfTwoKinds is the pool the weights are for:
+// one replica that restarts must not change what a replica without a speed
+// weighs, nor the bounds, by the distance between the two kinds.
+func TestTypicalSpeedHoldsInAPoolOfTwoKinds(t *testing.T) {
+	pool := make([]Candidate, 0, 29)
+	for i := range 15 {
+		pool = append(pool, Candidate{Host: fmt.Sprintf("slow-%d", i), Speed: slowSpeed})
+	}
+	for i := range 14 {
+		pool = append(pool, Candidate{Host: fmt.Sprintf("fast-%d", i), Speed: fastSpeed})
+	}
+	before := typicalSpeed(pool)
+	pool[0].Speed = 0
+	after := typicalSpeed(pool)
+	if step := math.Abs(after-before) / before; step == 0 || step > bimodalStep {
+		t.Fatalf("typical speed went from %v to %v (%.3f of it) when one slow replica lost its speed, want a step within %v", before, after, step, bimodalStep)
+	}
+	if w := speedWeights(pool); w["slow-1"] != slowSpeed || w["fast-0"] != fastSpeed {
+		t.Fatalf("both kinds must keep their own speed as weight, inside the bounds: slow %v, fast %v", w["slow-1"], w["fast-0"])
 	}
 }
 
