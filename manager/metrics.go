@@ -105,8 +105,14 @@ type enclaveMetrics struct {
 	charged [chargePolls]int64
 	polls   uint64
 	// dispatchedSinceSample is this router's dispatches to the backend less
-	// its releases since the latest sample (see requestsInFlight).
+	// its releases since the latest sample was asked for (see
+	// requestsInFlight).
 	dispatchedSinceSample atomic.Int64
+	// dispatchedBeforePoll is dispatchedSinceSample as the poll in flight
+	// asked for its sample, which holds none of the later dispatches;
+	// polling tells that a poll set it.
+	dispatchedBeforePoll int64
+	polling              bool
 }
 
 // chargePolls is how many completed polls of a backend a prompt's charge
@@ -224,6 +230,9 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 
+	m.stateMu.Lock()
+	m.dispatchedBeforePoll, m.polling = m.dispatchedSinceSample.Load(), true
+	m.stateMu.Unlock()
 	resp, err := m.client.Do(req)
 	if err != nil {
 		log.WithFields(log.Fields{
@@ -387,7 +396,13 @@ func (m *enclaveMetrics) updateLatest(counts requestCounts, ts time.Time) {
 	wasOverloaded := m.queueOverloadedLocked(m.nativePolicy)
 	m.latestCounts = counts
 	m.latestCollected = ts
-	m.dispatchedSinceSample.Store(0)
+	// The count restarts where the sample was asked for, or here for a
+	// sample that no poll of this backend fetched.
+	counted := m.dispatchedSinceSample.Load()
+	if m.polling {
+		counted, m.polling = m.dispatchedBeforePoll, false
+	}
+	m.dispatchedSinceSample.Add(-counted)
 	m.polls++
 	copy(m.charged[1:], m.charged[:chargePolls-1])
 	m.charged[0] = 0
@@ -421,10 +436,10 @@ func (m *enclaveMetrics) pendingPromptTokens() (int, bool) {
 // requestsInFlight returns the backend's requests in flight for the load cap
 // as every router counts them: the running and waiting requests of its
 // engines at the latest sample plus the growth of this router's own count
-// since, which that sample cannot hold, and never fewer than local, this
-// router's own count. Requests of other routers show only in the engines'
-// figure. It reports false, with local, when no fresh sample counts the
-// running requests.
+// since that sample was asked for, which it cannot hold, and never fewer
+// than local, this router's own count. Requests of other routers show only
+// in the engines' figure. It reports false, with local, when no fresh sample
+// counts the running requests.
 func (m *enclaveMetrics) requestsInFlight(local int64) (int64, bool) {
 	m.stateMu.RLock()
 	defer m.stateMu.RUnlock()

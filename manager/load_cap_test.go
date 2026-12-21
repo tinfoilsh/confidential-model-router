@@ -1,6 +1,11 @@
 package manager
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,6 +82,46 @@ func TestLoadCapCountsDispatchesSinceTheSample(t *testing.T) {
 	}
 	if landed[0] != "home" || landed[delta] != "home" || landed[delta+1] != "other" {
 		t.Fatalf("the burst landed on %v, want the preferred replica until it is %d requests deeper than the other", landed, delta)
+	}
+}
+
+// TestLoadCapKeepsDispatchesMadeDuringAPoll dispatches a request while a
+// poll of the replica is in flight: the sample that poll brings cannot hold
+// the request, so it stays counted until the next sample.
+func TestLoadCapKeepsDispatchesMadeDuringAPoll(t *testing.T) {
+	const sampled = loadCapTestDelta + 1
+	m := newLoadCapTestModel(loadCapTestDelta)
+	home := m.Enclaves["home"]
+	var dispatchDuringPoll, landedElsewhere atomic.Bool
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dispatchDuringPoll.Load() {
+			again, _, _, _, _ := m.SelectServing([]string{"home", "other"}, true, nil, nil, m.Overload)
+			landedElsewhere.Store(again != home)
+		}
+		fmt.Fprintf(w, "# TYPE %[1]s gauge\n%[1]s 0\n# TYPE %[2]s gauge\n%[2]s %[3]d\n", waitingMetricName, runningMetricName, sampled)
+	}))
+	defer ts.Close()
+	home.metrics = newTestMetrics(strings.TrimPrefix(ts.URL, "https://"), m.Overload)
+	home.metrics.client = ts.Client()
+	observeCounts(m.Enclaves["other"].metrics, 0, sampled)
+
+	home.metrics.scrape(t.Context())
+	selected, _, _, _, _ := m.SelectServing([]string{"home", "other"}, true, nil, nil, m.Overload)
+	if selected != home {
+		t.Fatalf("selected %v, want the preferred replica while both run %d requests", selected, sampled)
+	}
+	dispatchDuringPoll.Store(true)
+	home.metrics.scrape(t.Context())
+	if landedElsewhere.Load() {
+		t.Fatal("the request dispatched during the poll left the preferred replica, which was within the cap")
+	}
+	if got := loadCapInFlight(t, m, "home"); got != sampled+1 {
+		t.Fatalf("home counts %d requests in flight, want the %d of the sample and the one dispatched while it was fetched", got, sampled)
+	}
+	dispatchDuringPoll.Store(false)
+	home.metrics.scrape(t.Context())
+	if got := loadCapInFlight(t, m, "home"); got != sampled {
+		t.Fatalf("home counts %d requests in flight after the next poll, want the %d of its sample", got, sampled)
 	}
 }
 
