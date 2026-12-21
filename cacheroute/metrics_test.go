@@ -38,6 +38,7 @@ func TestMetricContract(t *testing.T) {
 	LoadDemotionsTotal.WithLabelValues(model)
 	PromptBoundMovesTotal.WithLabelValues(model)
 	HotConversationPicksTotal.WithLabelValues(model)
+	SpeedHomesTotal.WithLabelValues(model, SpeedHomeSame)
 
 	want := map[string][]string{
 		"router_cache_route_requests_total":               {"model", "outcome"},
@@ -48,6 +49,7 @@ func TestMetricContract(t *testing.T) {
 		"router_cache_route_load_demotions_total":         {"model"},
 		"router_cache_route_prompt_bound_moves_total":     {"model"},
 		"router_cache_route_hot_conversation_picks_total": {"model"},
+		"router_cache_route_speed_homes_total":            {"model", "outcome"},
 		"router_cache_route_repeat_interval_seconds":      {"model"},
 		"router_cache_route_key_rpm":                      {"model"},
 		"router_cache_route_key_evictions_total":          {"model", "reason"},

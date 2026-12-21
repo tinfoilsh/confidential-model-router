@@ -143,6 +143,17 @@ var (
 		[]string{"model", "enclave"},
 	)
 
+	// BackendPrefillSpeed is the speed the cache route weighs a backend by
+	// when the model's cache_route.speed_weights is on, as of each completed
+	// poll. No series while the engines have done too little work to tell.
+	BackendPrefillSpeed = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "router_backend_prefill_speed",
+			Help: "Prompt tokens a second the backend's engines have computed while prefilling since they started",
+		},
+		[]string{"model", "enclave"},
+	)
+
 	// BackendOverloaded tracks whether a backend is currently in overload state (1=overloaded, 0=healthy)
 	BackendOverloaded = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{

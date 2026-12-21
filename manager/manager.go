@@ -504,6 +504,7 @@ func (e *Enclave) cacheRouteCandidate() cacheroute.Candidate {
 	c := cacheroute.Candidate{Host: e.host, InFlight: int(e.inflight.Load())}
 	if e.metrics != nil {
 		c.PendingTokens, c.PendingKnown = e.metrics.pendingPromptTokens()
+		c.Speed = e.metrics.prefillSpeed()
 	}
 	return c
 }
@@ -853,6 +854,7 @@ func (e *Enclave) shutdown() {
 	BackendQueueDepth.DeleteLabelValues(e.modelName, e.host)
 	BackendRunningRequests.DeleteLabelValues(e.modelName, e.host)
 	BackendPendingPromptTokens.DeleteLabelValues(e.modelName, e.host)
+	BackendPrefillSpeed.DeleteLabelValues(e.modelName, e.host)
 	BackendOverloaded.DeleteLabelValues(e.modelName, e.host)
 	CircuitBreakerState.DeleteLabelValues(e.modelName, e.host)
 }
