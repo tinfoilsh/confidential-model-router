@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 	log "github.com/sirupsen/logrus"
@@ -29,7 +30,18 @@ const (
 	// pendingMetricName is the prompt tokens an engine has still to compute,
 	// in one series for its running requests and one for its queued ones.
 	pendingMetricName = "vllm:remaining_uncached_prefill_tokens"
+	// prefillTokensMetricName and prefillSecondsMetricName are histograms
+	// over an engine's finished requests: the prompt tokens each one had to
+	// compute and the time its prefill took. Their sums give the engine's
+	// prefill speed since it started.
+	prefillTokensMetricName  = "vllm:request_prefill_kv_computed_tokens"
+	prefillSecondsMetricName = "vllm:request_prefill_time_seconds"
 )
+
+// minSpeedPrefillTokens is the prompt tokens a backend's engines must have
+// computed before their speed counts: a few requests say little about a
+// replica.
+const minSpeedPrefillTokens = 1_000_000
 
 type requestCounts struct {
 	waiting, running       float64
@@ -38,6 +50,21 @@ type requestCounts struct {
 	// the engine exports none or one of them is not a valid count.
 	pending    float64
 	hasPending bool
+	// prefillTokens and prefillSeconds sum prefillTokensMetricName and
+	// prefillSecondsMetricName over the backend's engines; hasPrefill is
+	// false when either is missing or not a valid sum.
+	prefillTokens, prefillSeconds float64
+	hasPrefill                    bool
+}
+
+// prefillSpeed is the prompt tokens a second the backend's engines have
+// computed while prefilling since they started, zero while they have done
+// too little to tell.
+func (s requestCounts) prefillSpeed() float64 {
+	if !s.hasPrefill || s.prefillTokens < minSpeedPrefillTokens || s.prefillSeconds <= 0 {
+		return 0
+	}
+	return s.prefillTokens / s.prefillSeconds
 }
 
 func (s requestCounts) supports(cfg *config.OverloadConfig) bool {
@@ -156,6 +183,7 @@ func (m *enclaveMetrics) configurePolicies(native *config.OverloadConfig, polici
 		BackendQueueDepth.DeleteLabelValues(m.model, m.host)
 		BackendRunningRequests.DeleteLabelValues(m.model, m.host)
 		BackendPendingPromptTokens.DeleteLabelValues(m.model, m.host)
+		BackendPrefillSpeed.DeleteLabelValues(m.model, m.host)
 	}
 	m.publishOverloadLocked(wasOverloaded)
 	return poll
@@ -250,6 +278,11 @@ func (m *enclaveMetrics) scrape(ctx context.Context) {
 	} else {
 		BackendPendingPromptTokens.DeleteLabelValues(m.model, m.host)
 	}
+	if speed := counts.prefillSpeed(); speed > 0 {
+		BackendPrefillSpeed.WithLabelValues(m.model, m.host).Set(speed)
+	} else {
+		BackendPrefillSpeed.DeleteLabelValues(m.model, m.host)
+	}
 }
 
 func (m *enclaveMetrics) shutdown() {
@@ -311,7 +344,32 @@ func extractRequestCounts(r io.Reader) (requestCounts, error) {
 		counts.pending += value
 		counts.hasPending = true
 	}
+	// No overload tier reads the prefill sums either.
+	tokens, hasTokens := histogramSum(families[prefillTokensMetricName])
+	seconds, hasSeconds := histogramSum(families[prefillSecondsMetricName])
+	if hasTokens && hasSeconds {
+		counts.prefillTokens, counts.prefillSeconds, counts.hasPrefill = tokens, seconds, true
+	}
 	return counts, nil
+}
+
+// histogramSum adds the sums of a histogram family's series. It reports
+// false for a family that is missing, is not a histogram, or holds a sum
+// that is not a valid total.
+func histogramSum(family *dto.MetricFamily) (float64, bool) {
+	samples := family.GetMetric()
+	if len(samples) == 0 {
+		return 0, false
+	}
+	var total float64
+	for _, sample := range samples {
+		value := sample.GetHistogram().GetSampleSum()
+		if sample.Histogram == nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+			return 0, false
+		}
+		total += value
+	}
+	return total, true
 }
 
 func (m *enclaveMetrics) supportsSample(counts requestCounts) bool {
@@ -354,6 +412,15 @@ func (m *enclaveMetrics) pendingPromptTokens() (int, bool) {
 		pending += tokens
 	}
 	return int(pending), m.latestCounts.hasPending && time.Since(m.latestCollected) <= sampleStalenessLimit
+}
+
+// prefillSpeed returns the backend's prefill speed at its latest sample (see
+// requestCounts.prefillSpeed). The figure covers the engines' whole life, so
+// a sample that has gone stale still holds it.
+func (m *enclaveMetrics) prefillSpeed() float64 {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return m.latestCounts.prefillSpeed()
 }
 
 // chargePrompt counts a request's prompt tokens as pending work of the
