@@ -22,16 +22,21 @@ var cacheSaltPaths = map[string]bool{
 	"/v1/decisions":        true,
 }
 
+// maxReplicaCacheSecretBytes is the longest user_cache_secret a model replica
+// accepts. A longer one still shapes the derived salt.
+const maxReplicaCacheSecretBytes = 1024
+
 // errBodyNotObject is returned when a proxied body decodes but is not a
 // single JSON object. Its text is shown to the client.
 var errBodyNotObject = errors.New("request body must be one JSON object")
 
 // applyCacheSalt owns the two cache-salt request fields on a parsed body. It
-// always pops user_cache_secret (router-only input to salt derivation; never
-// sent to the engine) and strips any client-supplied cache_salt — the salt
-// decides who shares the engine's prefix cache, so a client must never
-// choose it. A non-string user_cache_secret (null, number, object) is
-// treated as absent.
+// strips any client-supplied cache_salt — the salt decides who shares the
+// engine's prefix cache, so a client must never choose it. It keeps
+// user_cache_secret for the model replica, which partitions its cache by the
+// caller and this secret, only on an endpoint that supports the field and
+// only as a string the replica accepts. A non-string user_cache_secret
+// (null, number, object) is treated as absent.
 //
 // When enabled, the endpoint supports the field, and the caller resolves to
 // a non-empty identity, it injects the derived salt into body. It returns
@@ -48,7 +53,13 @@ func applyCacheSalt(body map[string]any, path, apiKey string, enabled bool) cach
 	delete(body, "user_cache_secret")
 	delete(body, "cache_salt")
 
-	if !enabled || !cacheSaltPaths[path] {
+	if !cacheSaltPaths[path] {
+		return cachesalt.ModeNone
+	}
+	if secret != "" && len(secret) <= maxReplicaCacheSecretBytes {
+		body["user_cache_secret"] = secret
+	}
+	if !enabled {
 		return cachesalt.ModeNone
 	}
 	salt, mode := cachesalt.Derive(cacheSaltIdentity(apiKey), secret)
