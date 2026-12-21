@@ -473,6 +473,7 @@ func (m *Model) CacheRoutePoolIn(allowed map[string]bool) cacheroute.Pool {
 		size = len(allowed)
 	}
 	pool := cacheroute.Pool{Size: size}
+	var serving []*Enclave
 	for _, enclave := range m.Enclaves {
 		if !enclave.attestationValid(time.Now()) {
 			continue
@@ -483,9 +484,9 @@ func (m *Model) CacheRoutePoolIn(allowed map[string]bool) cacheroute.Pool {
 		if enclave.cb != nil && !enclave.cb.Closed() {
 			continue
 		}
-		pool.Candidates = append(pool.Candidates, enclave.cacheRouteCandidate())
+		serving = append(serving, enclave)
 	}
-	if len(pool.Candidates) == 0 {
+	if len(serving) == 0 {
 		for _, enclave := range m.Enclaves {
 			if !enclave.attestationValid(time.Now()) {
 				continue
@@ -493,15 +494,56 @@ func (m *Model) CacheRoutePoolIn(allowed map[string]bool) cacheroute.Pool {
 			if allowed != nil && !allowed[enclave.host] {
 				continue
 			}
-			pool.Candidates = append(pool.Candidates, enclave.cacheRouteCandidate())
+			serving = append(serving, enclave)
 		}
+	}
+	for i, inFlight := range loadCapCounts(serving) {
+		pool.Candidates = append(pool.Candidates, serving[i].cacheRouteCandidate(inFlight))
 	}
 	return pool
 }
 
-// cacheRouteCandidate snapshots the enclave's load for cache-aware routing.
-func (e *Enclave) cacheRouteCandidate() cacheroute.Candidate {
-	c := cacheroute.Candidate{Host: e.host, InFlight: int(e.inflight.Load())}
+// loadCapCounts returns, for each of enclaves, the requests in flight that
+// the load cap compares. They are the counts that every router shares (see
+// enclaveMetrics.requestsInFlight) when each enclave has one, so that load
+// another router put on a replica counts here too. When one of them has
+// none, they are this router's own counts for all, so that the cap never
+// compares the two kinds.
+func loadCapCounts(enclaves []*Enclave) []int64 {
+	counts := make([]int64, len(enclaves))
+	shared := true
+	for i, e := range enclaves {
+		counts[i] = e.inflight.Load()
+		if e.metrics == nil {
+			shared = false
+			continue
+		}
+		inFlight, known := e.metrics.requestsInFlight(counts[i])
+		shared = shared && known
+		counts[i] = inFlight
+	}
+	if !shared {
+		for i, e := range enclaves {
+			counts[i] = e.inflight.Load()
+		}
+	}
+	return counts
+}
+
+// countInflight adds delta to this router's own count of requests in flight
+// to the enclave, and to the growth of that count since the latest sample of
+// the enclave's metrics.
+func (e *Enclave) countInflight(delta int64) {
+	e.inflight.Add(delta)
+	if e.metrics != nil {
+		e.metrics.dispatchedSinceSample.Add(delta)
+	}
+}
+
+// cacheRouteCandidate snapshots the enclave's load for cache-aware routing;
+// inFlight is its count for the load cap (see loadCapCounts).
+func (e *Enclave) cacheRouteCandidate(inFlight int64) cacheroute.Candidate {
+	c := cacheroute.Candidate{Host: e.host, InFlight: int(inFlight)}
 	if e.metrics != nil {
 		c.PendingTokens, c.PendingKnown = e.metrics.pendingPromptTokens()
 		c.Speed = e.metrics.prefillSpeed()
@@ -553,7 +595,7 @@ func (e *Enclave) breakerClosed() bool {
 // ReleaseDispatch releases one SelectServing reservation after rejection,
 // dispatch failure, or response completion. Each selection must release once.
 func (e *Enclave) ReleaseDispatch() {
-	e.inflight.Add(-1)
+	e.countInflight(-1)
 	BackendInflight.WithLabelValues(e.modelName, e.host).Dec()
 }
 
