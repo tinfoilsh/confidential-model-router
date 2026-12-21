@@ -68,6 +68,30 @@ func TestSpeedWeights(t *testing.T) {
 	}
 }
 
+// TestRestsOnTheSetForASpreadConversation matches restsOn to pick, which
+// places a busy conversation key by its set and not by the key's own order.
+func TestRestsOnTheSetForASpreadConversation(t *testing.T) {
+	pool := hosts("a", "b", "c", "d")
+	for i := range 50 {
+		conversation := testKey(i + 1000)
+		req := &Request{Outcome: OutcomeKeyed, Key: testKey(i), conversation: &conversation}
+		setFirst := rank(req.Key, pool)[0].Host
+		byConversation := rank(conversation, rank(req.Key, pool)[:3])[0].Host
+		if byConversation == setFirst {
+			continue
+		}
+		if got := req.restsOn(pool, 3, nil); got != byConversation {
+			t.Fatalf("a conversation rests on %s, want the first of its own order in the set, %s", got, byConversation)
+		}
+		req.hot = true
+		if got := req.restsOn(pool, 3, nil); got != setFirst {
+			t.Fatalf("a spread conversation rests on %s, want the set's first replica, %s", got, setFirst)
+		}
+		return
+	}
+	t.Fatal("no key whose conversation order differs from its set's")
+}
+
 func TestRankByGivesKeysInProportionToSpeed(t *testing.T) {
 	pool := fastAndTwoSlow()
 	weights := speedWeights(pool)

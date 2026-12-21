@@ -261,11 +261,12 @@ func (req *Request) withinCap(c Candidate, limit int) bool {
 }
 
 // restsOn is the replica a key rests on by weights, before any load is read:
-// the first of its ranking, or for a request with a conversation key the
-// first of that key's order among the r replicas of its set.
+// the first of its ranking, or for a request that pick places by its
+// conversation key the first of that key's order among the r replicas of its
+// set.
 func (req *Request) restsOn(candidates []Candidate, r int, weights map[string]float64) string {
 	ranked := rankBy(req.Key, candidates, weights)
-	if req.conversation == nil {
+	if req.conversation == nil || req.hot {
 		return ranked[0].Host
 	}
 	return rankBy(*req.conversation, ranked[:min(r, len(ranked))], weights)[0].Host
