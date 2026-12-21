@@ -50,6 +50,13 @@ type CacheRouteConfig struct {
 	// and take a first turn; a later turn keeps the in-flight cap alone.
 	// Omitted or zero keeps the in-flight cap alone. See docs/routing.md.
 	MaxPendingPromptTokens int `yaml:"max_pending_prompt_tokens,omitempty"`
+	// SpeedWeights gives each replica a share of the model's keys in
+	// proportion to the prefill speed its engines report, so a pool of
+	// unequal GPUs sends more keys to the faster ones: "shadow" meters what
+	// the weights would move, "enforced" places by them, omitted or "off"
+	// keeps equal shares. Enforcing or leaving it re-homes the keys the
+	// weights move. See docs/routing.md.
+	SpeedWeights string `yaml:"speed_weights,omitempty"`
 }
 
 // KeysByConversation reports whether the model derives a set key and a

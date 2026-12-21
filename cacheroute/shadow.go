@@ -51,6 +51,15 @@ const (
 	ReuseRepeatCold = "repeat_cold"
 )
 
+// Outcomes for SpeedHomesTotal.
+const (
+	// SpeedHomeSame: the speed weights rest the key where the unweighted
+	// order does, or no replica's speed is known.
+	SpeedHomeSame = "same"
+	// SpeedHomeMoved: the speed weights rest the key on another replica.
+	SpeedHomeMoved = "moved"
+)
+
 // Shadow is the cache-aware routing engine: a bounded, evicting table keyed
 // by routing key records where each key's requests actually landed. On
 // shadow pools Observe only measures; on enforced pools Decide drives
@@ -222,7 +231,8 @@ func (s *Shadow) Decide(model string, req *Request, pool Pool, cfg Settings) (d 
 	if req == nil || req.Outcome != OutcomeKeyed || pool.Size < 2 || len(pool.Candidates) == 0 {
 		return nil
 	}
-	ranked := rank(req.Key, pool.Candidates)
+	req.weights = placingWeights(pool.Candidates, cfg)
+	ranked := rankBy(req.Key, pool.Candidates, req.weights)
 	home := ranked[0].Host
 	r, moved := s.peek(model, req.Key, len(ranked), cfg)
 	ranked = led(ranked, moved)
@@ -329,6 +339,9 @@ func (s *Shadow) observe(model string, req *Request, pool Pool, actualHost strin
 	}
 	if req.boundMoved {
 		PromptBoundMovesTotal.WithLabelValues(model).Inc()
+	}
+	if cfg.SpeedWeights != ModeOff {
+		SpeedHomesTotal.WithLabelValues(model, speedHome(req, pool.Candidates, res.r)).Inc()
 	}
 
 	// A breaker probe serves from outside the ranked membership (health
@@ -448,7 +461,8 @@ func (s *Shadow) observeKeyed(model string, req *Request, candidates []Candidate
 		home, res.r = d.home, d.r
 		res.demoted = d.demoted
 	} else {
-		ranked := rank(req.Key, candidates)
+		req.weights = placingWeights(candidates, cfg)
+		ranked := rankBy(req.Key, candidates, req.weights)
 		home = ranked[0].Host
 		ranked = led(ranked, e.movedTo(now, cfg))
 		res.r = e.setSize(res.rpm, len(ranked), now, cfg)
@@ -778,4 +792,24 @@ func (s *Shadow) Collect(ch chan<- prometheus.Metric) {
 	for _, sm := range samples {
 		ch <- prometheus.MustNewConstMetric(trackedKeysDesc, prometheus.GaugeValue, float64(sm.n), sm.g.model, sm.g.home, strconv.Itoa(sm.g.r))
 	}
+}
+
+// placingWeights returns the pool's speed weights when the model places keys
+// by them, and nil when it does not or no replica's speed is known.
+func placingWeights(candidates []Candidate, cfg Settings) map[string]float64 {
+	if cfg.SpeedWeights != ModeEnforced {
+		return nil
+	}
+	return speedWeights(candidates)
+}
+
+// speedHome reports whether the pool's speed weights leave the request's key
+// on the replica the unweighted order rests it on, for SpeedHomesTotal. r is
+// the size of the key's set.
+func speedHome(req *Request, candidates []Candidate, r int) string {
+	weights := speedWeights(candidates)
+	if weights == nil || req.restsOn(candidates, r, nil) == req.restsOn(candidates, r, weights) {
+		return SpeedHomeSame
+	}
+	return SpeedHomeMoved
 }

@@ -111,6 +111,19 @@ var (
 		[]string{"model"},
 	)
 
+	// SpeedHomesTotal counts keyed requests of a model with
+	// cache_route.speed_weights on by whether the pool's speed weights leave
+	// the key on the replica the unweighted order rests it on. In shadow mode
+	// "moved" is the share of requests enforcing would re-home; in enforced
+	// mode it is the share the weights place elsewhere. Recorded at landing.
+	SpeedHomesTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "router_cache_route_speed_homes_total",
+			Help: "Keyed requests by whether measured replica speed moves the key's replica away from the unweighted order (same, moved)",
+		},
+		[]string{"model", "outcome"},
+	)
+
 	// RepeatIntervalSeconds measures time between sightings of a key.
 	// Buckets straddle every plausible retention window.
 	RepeatIntervalSeconds = promauto.NewHistogramVec(
@@ -196,6 +209,9 @@ var (
 	lastPoolHash = map[string]string{}
 	lastMode     = map[string]Mode{}
 	lastRawMode  = map[string]string{}
+	// lastRawSpeedWeights is each model's speed_weights as configured, so an
+	// unrecognized value is logged once and not at every reload.
+	lastRawSpeedWeights = map[string]string{}
 )
 
 // SetPoolInfo publishes the pool_info series for a model from its configured
@@ -242,6 +258,17 @@ func SetMode(model string, cfg *config.CacheRouteConfig) {
 		}).Error("unrecognized cache_route mode; treating as off")
 	}
 	lastRawMode[model] = raw
+	rawWeights := ""
+	if cfg != nil {
+		rawWeights = cfg.SpeedWeights
+	}
+	if rawWeights != "" && rawWeights != string(ModeOff) && resolveMode(rawWeights) == ModeOff && lastRawSpeedWeights[model] != rawWeights {
+		log.WithFields(log.Fields{
+			"model":         model,
+			"speed_weights": rawWeights,
+		}).Error("unrecognized cache_route speed_weights; treating as off")
+	}
+	lastRawSpeedWeights[model] = rawWeights
 	defer infoMu.Unlock()
 	if prev, ok := lastMode[model]; ok && prev != mode {
 		ModeInfo.DeleteLabelValues(model, string(prev))
@@ -263,4 +290,5 @@ func DropModel(model string) {
 		delete(lastMode, model)
 	}
 	delete(lastRawMode, model)
+	delete(lastRawSpeedWeights, model)
 }

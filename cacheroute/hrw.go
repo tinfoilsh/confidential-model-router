@@ -59,6 +59,88 @@ func rank(key Key, candidates []Candidate) []Candidate {
 	return ranked
 }
 
+// A replica's weight stays within these factors of the pool's median speed,
+// so one engine's figure can neither empty a replica nor hand it the pool.
+const (
+	minRelativeSpeed = 0.5
+	maxRelativeSpeed = 4.0
+)
+
+// speedWeights returns each candidate's share of keys by host: its speed,
+// held within the bounds around the median of the known speeds, and that
+// median for a replica whose speed is unknown. Nil when no speed is known or
+// the weights are all equal: the ranking is then the unweighted one.
+func speedWeights(candidates []Candidate) map[string]float64 {
+	known := make([]float64, 0, len(candidates))
+	for _, c := range candidates {
+		if c.Speed > 0 && !math.IsInf(c.Speed, 0) {
+			known = append(known, c.Speed)
+		}
+	}
+	if len(known) == 0 {
+		return nil
+	}
+	slices.Sort(known)
+	median := known[len(known)/2]
+	weights := make(map[string]float64, len(candidates))
+	equal := true
+	for _, c := range candidates {
+		w := median
+		if c.Speed > 0 && !math.IsInf(c.Speed, 0) {
+			w = min(max(c.Speed, median*minRelativeSpeed), median*maxRelativeSpeed)
+		}
+		weights[c.Host] = w
+		equal = equal && w == median
+	}
+	if equal {
+		return nil
+	}
+	return weights
+}
+
+// hashFractionBits is the number of hash bits weightedScore keeps: one fewer
+// than a float64 holds exactly, which leaves room for the half that keeps
+// the fraction off 0 and 1.
+const hashFractionBits = 52
+
+// weightedScore is a replica's rendezvous score under a share weight, by the
+// logarithmic method: a key ranks each replica first with a probability
+// proportional to its weight, and a change of one weight moves keys only to
+// or from that replica.
+func weightedScore(hash uint64, weight float64) float64 {
+	// The hash's top bits as a fraction strictly inside (0, 1).
+	u := (float64(hash>>(64-hashFractionBits)) + 0.5) / (1 << hashFractionBits)
+	return -weight / math.Log(u)
+}
+
+// rankBy is rank with each candidate's score weighted by weights, which
+// holds every candidate's host. Nil weights give rank itself.
+func rankBy(key Key, candidates []Candidate, weights map[string]float64) []Candidate {
+	if weights == nil {
+		return rank(key, candidates)
+	}
+	ranked := slices.Clone(candidates)
+	scores := make(map[string]float64, len(ranked))
+	var d xxhash.Digest
+	for _, c := range ranked {
+		d.Reset()
+		d.Write(key[:])
+		d.WriteString(c.Host)
+		scores[c.Host] = weightedScore(d.Sum64(), weights[c.Host])
+	}
+	slices.SortFunc(ranked, func(a, b Candidate) int {
+		switch sa, sb := scores[a.Host], scores[b.Host]; {
+		case sa > sb:
+			return -1
+		case sa < sb:
+			return 1
+		default:
+			return strings.Compare(a.Host, b.Host)
+		}
+	})
+	return ranked
+}
+
 // led moves host to the head of ranked in place and keeps the order of the
 // rest. A host that is not ranked, "" included, leaves the ranking as it is.
 func led(ranked []Candidate, host string) []Candidate {
@@ -150,7 +232,7 @@ func (req *Request) pick(ranked []Candidate, r, delta int) (host string, demoted
 	if req.conversation == nil || req.hot {
 		return cappedPick(ranked, r, delta)
 	}
-	copy(ranked, rank(*req.conversation, ranked[:r]))
+	copy(ranked, rankBy(*req.conversation, ranked[:r], req.weights))
 	limit := math.MaxInt
 	if delta >= 0 {
 		limit = minInFlight(ranked) + delta
@@ -176,4 +258,15 @@ func (req *Request) withinCap(c Candidate, limit int) bool {
 		return false
 	}
 	return c.InFlight <= limit
+}
+
+// restsOn is the replica a key rests on by weights, before any load is read:
+// the first of its ranking, or for a request with a conversation key the
+// first of that key's order among the r replicas of its set.
+func (req *Request) restsOn(candidates []Candidate, r int, weights map[string]float64) string {
+	ranked := rankBy(req.Key, candidates, weights)
+	if req.conversation == nil {
+		return ranked[0].Host
+	}
+	return rankBy(*req.conversation, ranked[:min(r, len(ranked))], weights)[0].Host
 }

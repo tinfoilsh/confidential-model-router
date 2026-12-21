@@ -164,3 +164,44 @@ seconds.
 the bound sent to another replica than the in-flight cap alone would have
 chosen; like the other cache-route counters it counts landed requests, and in
 `shadow` mode the pick the model would have made.
+
+## Shares by replica speed
+
+`cache_route.speed_weights` gives each replica a share of the model's keys in
+proportion to its prefill speed, so a pool of unequal GPUs sends more keys to
+the faster ones. Without it every replica ranks first for the same share of
+keys, whatever it runs on.
+
+A replica's speed is what its own engines report: the prompt tokens they have
+computed divided by the time their prefills took, both summed since the
+engines started (`vllm:request_prefill_kv_computed_tokens` and
+`vllm:request_prefill_time_seconds`, read at each metrics poll). The figure
+covers the whole life of the engines, so it moves slowly, needs no window,
+and reads the same on every router. A replica whose engines have computed
+under 1,000,000 prompt tokens, that exports no such sums, or whose model has
+no overload policy to start the poll, counts as the median of the others. A
+weight stays between half and four times that median. A pool with no known
+speed, or with equal ones, ranks exactly as without the member.
+
+The weights enter the rendezvous order of the set key and of the conversation
+key alike: a key ranks a replica first with a probability proportional to its
+weight, and a weight that changes moves keys only to or from that replica.
+The load cap still compares requests in flight as they are.
+
+| `speed_weights` | Effect |
+| --- | --- |
+| omitted, `off` | Equal shares |
+| `shadow` | Equal shares; the counter below shows what the weights would move |
+| `enforced` | Shares by speed |
+
+`router_cache_route_speed_homes_total{model,outcome}` counts landed keyed
+requests while the member is `shadow` or `enforced`: `moved` when the weights
+rest the key on another replica than the unweighted order, `same` otherwise.
+In `shadow` its `moved` share is the share of requests that enforcing would
+send to a replica that does not hold their prompt yet. Enforcing, or going
+back, costs those keys one cold request each.
+`router_backend_prefill_speed{model,enclave}` is the speed the router reads
+for a replica, with no series while it counts as the median.
+
+The speed is the engine's own, so it does not see how far a replica is from
+the router.

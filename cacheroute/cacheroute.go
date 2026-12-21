@@ -122,6 +122,7 @@ type Settings struct {
 	StayAfterMove     bool          // a key keeps the replica the load cap moved it to
 	KeyByConversation bool          // a set key and a conversation key instead of one key
 	MaxPendingTokens  int           // prompt-work cap on a first turn; zero = in-flight cap alone
+	SpeedWeights      Mode          // replicas share keys by measured speed: off, metered only, or acted on
 	Secret            string        // routing secret from SetSecret; "" when none installed
 }
 
@@ -130,6 +131,7 @@ type Settings struct {
 func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	s := Settings{
 		Mode:              ModeOff,
+		SpeedWeights:      ModeOff,
 		Retention:         DefaultRetention,
 		MinPromptBytes:    DefaultMinPromptBytes,
 		SplitThresholdRPM: DefaultSplitThresholdRPM,
@@ -156,6 +158,7 @@ func SettingsFrom(c *config.CacheRouteConfig) Settings {
 	if s.KeyByConversation && c.MaxPendingPromptTokens > 0 {
 		s.MaxPendingTokens = c.MaxPendingPromptTokens
 	}
+	s.SpeedWeights = resolveMode(c.SpeedWeights)
 	return s
 }
 
@@ -219,6 +222,9 @@ type Request struct {
 	// boundMoved is set by pick when the bound gave the request another
 	// replica than the in-flight cap alone would have.
 	boundMoved bool
+	// weights are the pool's speed weights when they place the request (see
+	// speedWeights). Nil for the unweighted order.
+	weights map[string]float64
 
 	elapsed time.Duration // extraction cost, folded into ComputeSeconds
 }
