@@ -442,9 +442,9 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 	}
 
 	var chosen autoroute.Candidate
-	eligible, healthy := false, false
+	eligible, healthy, fellBack := false, false, false
 	freeChat := strings.HasPrefix(manager.BearerToken(header.Get("Authorization")), freeChatKeyPrefix)
-	for i, candidate := range ranked {
+	for _, candidate := range ranked {
 		if freeChat && candidate.Model.FreeChatRestricted {
 			continue
 		}
@@ -461,11 +461,12 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 		}
 		if available {
 			chosen, healthy = candidate, true
-			if i > 0 {
+			if fellBack {
 				manager.AutoRouteFallbacksTotal.WithLabelValues(chosen.Model.Name).Inc()
 			}
 			break
 		}
+		fellBack = true
 	}
 	if !eligible {
 		return "", manager.ErrModelUnavailable.WithMessage(manager.ErrMsgModelUnavailable, "auto")

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/tinfoilsh/confidential-model-router/autoroute"
 	"github.com/tinfoilsh/confidential-model-router/config"
 	"github.com/tinfoilsh/confidential-model-router/manager"
@@ -655,6 +656,7 @@ func TestAutoSkipsRestrictedModelsOnlyForFreeChat(t *testing.T) {
 	models := autoTestCatalog()
 	models[0].FreeChatRestricted = true
 	catalog := fakeCatalog{models: models, healthy: allHealthy(models)}
+	before := testutil.ToFloat64(manager.AutoRouteFallbacksTotal.WithLabelValues("smart-vision"))
 	for _, tc := range []struct{ token, want string }{
 		{"bearer  free_chat", "smart-vision"},
 		{"Bearer tk_paid", "smart-text"},
@@ -667,6 +669,23 @@ func TestAutoSkipsRestrictedModelsOnlyForFreeChat(t *testing.T) {
 		if err != nil || got != tc.want || body["model"] != tc.want {
 			t.Fatalf("resolved %q, body %v, error %v; want %s", got, body, err, tc.want)
 		}
+	}
+	if after := testutil.ToFloat64(manager.AutoRouteFallbacksTotal.WithLabelValues("smart-vision")); after != before {
+		t.Fatalf("policy skip incremented health fallback counter: before=%v after=%v", before, after)
+	}
+
+	catalog.healthy["smart-vision"] = false
+	beforeFallback := testutil.ToFloat64(manager.AutoRouteFallbacksTotal.WithLabelValues("fast-vision"))
+	header := http.Header{}
+	header.Set("Authorization", "Bearer free_chat")
+	header.Set(autoroute.IntelligenceHeader, "100")
+	body := map[string]any{"model": "auto"}
+	got, err := resolveAutoModel(catalog, header, "/v1/chat/completions", body, autoTestOrg(""))
+	if err != nil || got != "fast-vision" {
+		t.Fatalf("unhealthy fallback resolved %q, err %v; want fast-vision", got, err)
+	}
+	if after := testutil.ToFloat64(manager.AutoRouteFallbacksTotal.WithLabelValues("fast-vision")); after != beforeFallback+1 {
+		t.Fatalf("unhealthy eligible candidate did not increment fallback counter: before=%v after=%v", beforeFallback, after)
 	}
 }
 
