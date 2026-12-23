@@ -146,3 +146,39 @@ func TestValidIntelligence(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexModelMetadataAliases(t *testing.T) {
+	var list openAIModelsList
+	if err := json.Unmarshal([]byte(`{"data":[
+		{"id":"flash-1214","type":"chat","multimodal":true,"aliases":["flash"],
+		 "pricing":{"inputTokenPricePer1M":0.6,"outputTokenPricePer1M":1.45,"requestPrice":0},
+		 "intelligence":{"high":29}},
+		{"id":"embed","type":"embedding","multimodal":true,"aliases":["embed-old"],
+		 "pricing":{"inputTokenPricePer1M":0.1,"outputTokenPricePer1M":0,"requestPrice":0}}
+	]}`), &list); err != nil {
+		t.Fatal(err)
+	}
+	pricing, intelligence, multimodal := indexModelMetadata(list.Data)
+
+	if pricing["flash"] != pricing["flash-1214"] || pricing["flash"].OutputTokenPricePer1M != 1.45 {
+		t.Errorf("alias pricing = %+v, want the target's %+v", pricing["flash"], pricing["flash-1214"])
+	}
+	if pricing["embed-old"].InputTokenPricePer1M != 0.1 {
+		t.Errorf("non-chat alias pricing = %+v, want the target's", pricing["embed-old"])
+	}
+	if _, ok := intelligence["flash"]; ok {
+		t.Error("alias has auto-route scores; auto must pick only the model's own name")
+	}
+	if _, ok := intelligence["flash-1214"]; !ok {
+		t.Error("target lost its auto-route scores")
+	}
+	want := map[string]bool{"flash-1214": true, "flash": true}
+	if len(multimodal) != len(want) {
+		t.Fatalf("multimodal = %v, want the chat model and its alias only", multimodal)
+	}
+	for _, name := range multimodal {
+		if !want[name] {
+			t.Errorf("multimodal includes %q", name)
+		}
+	}
+}
