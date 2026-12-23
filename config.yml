@@ -44,8 +44,9 @@ models:
   qwen3-tts:
     project: tinfoil-inference/small-models
 
+  # Earlier name of DeepSeek V4.1 Flash, served by the 1214 enclaves.
   deepseek-v4-1-flash:
-    project: tinfoil-inference/deepseek-v4-1-flash
+    project: tinfoil-inference/deepseek-v4-1-flash-1214
 
   deepseek-v4-1-flash-1214:
     project: tinfoil-inference/deepseek-v4-1-flash-1214
