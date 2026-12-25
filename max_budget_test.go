@@ -4,10 +4,100 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	usagereporting "github.com/tinfoilsh/usage-reporting-go"
 )
+
+func TestFormatMaxAllowanceMessage(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name         string
+		denial       maxAllowanceDenial
+		retrySeconds int
+		want         string
+	}{
+		{
+			name: "session reset within 24 hours",
+			denial: maxAllowanceDenial{
+				Limit:    "session",
+				ResetsAt: now.Add(2*time.Hour + 15*time.Minute),
+				PlanName: "Tinfoil Pro",
+			},
+			want: "Tinfoil Pro session allowance reached. Resets in 2h 15m (2026-12-25 14:15 UTC). Check usage in Billing.",
+		},
+		{
+			name: "daily reset with fallback plan name",
+			denial: maxAllowanceDenial{
+				Limit:    "day",
+				ResetsAt: now.Add(45 * time.Minute),
+			},
+			want: "Tinfoil subscription daily allowance reached. Resets in 45m (2026-12-25 12:45 UTC). Check usage in Billing.",
+		},
+		{
+			name: "monthly reset beyond 24 hours",
+			denial: maxAllowanceDenial{
+				Limit:    "month",
+				ResetsAt: time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC),
+				PlanName: "Tinfoil Ultra",
+			},
+			want: "Tinfoil Ultra monthly allowance reached. Resets on 2027-01-15 00:00 UTC. Check usage in Billing.",
+		},
+		{
+			name:         "retry-after fallback without resets_at",
+			denial:       maxAllowanceDenial{Limit: "session", PlanName: "Tinfoil Pro"},
+			retrySeconds: 90,
+			want:         "Tinfoil Pro session allowance reached. Resets in 2m. Check usage in Billing.",
+		},
+		{
+			name:   "no reset info",
+			denial: maxAllowanceDenial{},
+			want:   "Tinfoil subscription allowance reached. Check usage in Billing.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatMaxAllowanceMessage(tc.denial, tc.retrySeconds, now); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMaxBudget429IncludesResetTime(t *testing.T) {
+	old := *usageReporterSecret
+	*usageReporterSecret = "test-secret"
+	t.Cleanup(func() { *usageReporterSecret = old })
+
+	resetsAt := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Minute)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "10800")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		io.WriteString(w, `{"limit":"day","plan_name":"Tinfoil Pro","resets_at":"`+resetsAt.Format(time.RFC3339)+`"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	client := newRouteContextClient(server.URL)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req.Header.Set("Authorization", "Bearer client")
+	w := httptest.NewRecorder()
+	denial := client.admitMax(req.Context(), req.Header)
+	if denial == nil {
+		t.Fatal("expected rate limit denial")
+	}
+	denial.write(w)
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "10800" {
+		t.Fatalf("unexpected status %d headers %v", w.Code, w.Header())
+	}
+	body := w.Body.String()
+	wantTimestamp := resetsAt.Format(resetTimestampLayout)
+	if !strings.Contains(body, "Tinfoil Pro daily allowance reached.") || !strings.Contains(body, wantTimestamp) {
+		t.Fatalf("expected reset time %q in error body, got %s", wantTimestamp, body)
+	}
+}
 
 func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
 	old := *usageReporterSecret
