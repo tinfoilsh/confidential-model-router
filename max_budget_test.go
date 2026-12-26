@@ -18,19 +18,19 @@ func TestFormatMaxAllowanceMessage(t *testing.T) {
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name         string
-		denial       maxAllowanceDenial
+		denial       planAllowanceDenial
 		retrySeconds int
 		want         string
 	}{
 		{
 			name:         "agent concurrency uses the admission message",
-			denial:       maxAllowanceDenial{Limit: "concurrency", Message: "All agent slots are in use."},
+			denial:       planAllowanceDenial{Limit: "concurrency", Message: "All agent slots are in use."},
 			retrySeconds: 5,
 			want:         "All agent slots are in use.",
 		},
 		{
 			name: "session reset within 24 hours",
-			denial: maxAllowanceDenial{
+			denial: planAllowanceDenial{
 				Limit:    "session",
 				ResetsAt: now.Add(2*time.Hour + 15*time.Minute),
 				PlanName: "Tinfoil Pro",
@@ -39,7 +39,7 @@ func TestFormatMaxAllowanceMessage(t *testing.T) {
 		},
 		{
 			name: "daily reset with fallback plan name",
-			denial: maxAllowanceDenial{
+			denial: planAllowanceDenial{
 				Limit:    "day",
 				ResetsAt: now.Add(45 * time.Minute),
 			},
@@ -47,7 +47,7 @@ func TestFormatMaxAllowanceMessage(t *testing.T) {
 		},
 		{
 			name: "monthly reset beyond 24 hours",
-			denial: maxAllowanceDenial{
+			denial: planAllowanceDenial{
 				Limit:    "month",
 				ResetsAt: time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC),
 				PlanName: "Tinfoil Ultra",
@@ -56,26 +56,26 @@ func TestFormatMaxAllowanceMessage(t *testing.T) {
 		},
 		{
 			name:         "retry-after fallback without resets_at",
-			denial:       maxAllowanceDenial{Limit: "session", PlanName: "Tinfoil Pro"},
+			denial:       planAllowanceDenial{Limit: "session", PlanName: "Tinfoil Pro"},
 			retrySeconds: 90,
 			want:         "Tinfoil Pro session allowance reached. Resets in 2m. Check usage in Billing.",
 		},
 		{
 			name:   "no reset info",
-			denial: maxAllowanceDenial{},
+			denial: planAllowanceDenial{},
 			want:   "Tinfoil subscription allowance reached. Check usage in Billing.",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := formatMaxAllowanceMessage(tc.denial, tc.retrySeconds, now); got != tc.want {
+			if got := formatPlanAllowanceMessage(tc.denial, tc.retrySeconds, now); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestMaxBudget429IncludesResetTime(t *testing.T) {
+func TestAgentBudget429IncludesResetTime(t *testing.T) {
 	old := *usageReporterSecret
 	*usageReporterSecret = "test-secret"
 	t.Cleanup(func() { *usageReporterSecret = old })
@@ -93,7 +93,7 @@ func TestMaxBudget429IncludesResetTime(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("Authorization", "Bearer client")
 	w := httptest.NewRecorder()
-	_, _, denial := client.admitMax(req.Context(), req.Header)
+	_, _, denial := client.admitAgent(req.Context(), req.Header)
 	if denial == nil {
 		t.Fatal("expected rate limit denial")
 	}
@@ -108,7 +108,7 @@ func TestMaxBudget429IncludesResetTime(t *testing.T) {
 	}
 }
 
-func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
+func TestAgentBudgetExchangesCredentialOrRefuses(t *testing.T) {
 	old := *usageReporterSecret
 	*usageReporterSecret = "test-secret"
 	t.Cleanup(func() { *usageReporterSecret = old })
@@ -132,7 +132,7 @@ func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		req.Header.Set("Authorization", "Bearer client")
 		w := httptest.NewRecorder()
-		_, finish, denial := client.admitMax(req.Context(), req.Header)
+		_, finish, denial := client.admitAgent(req.Context(), req.Header)
 		if finish != nil {
 			finish()
 		}

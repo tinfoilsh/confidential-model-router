@@ -51,10 +51,10 @@ func TestLeaseLifetime(t *testing.T) {
 					}
 					status := http.StatusNoContent
 					switch r.URL.Path {
-					case "/api/internal/usage-reports/max/renew":
+					case "/api/internal/usage-reports/agents/renew":
 						status = tc.statuses[renewals]
 						renewals++
-					case "/api/internal/usage-reports/max/release":
+					case "/api/internal/usage-reports/agents/release":
 						releases++
 					default:
 						t.Errorf("unexpected path %q", r.URL.Path)
