@@ -619,6 +619,14 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		// that read the body to learn or sanitize it do so first, then admit;
 		// everything else admits after the model lookup below.
 		var admission *routeContext
+		// Keep the slot through tool calls, retries and response body reads,
+		// including the token-count path whose dispatch returns an open body.
+		var finishSubscription func()
+		defer func() {
+			if finishSubscription != nil {
+				finishSubscription()
+			}
+		}()
 		admit := func() bool {
 			resolved, admissionErr := routeContextClient.Lookup(r.Context(), apiKey, modelName)
 			if admissionErr != nil {
@@ -628,10 +636,13 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			// Every later dispatch, internal or not, reads the credential from
 			// the request, so Max swaps it here.
 			if resolved.includedMax {
-				if err := routeContextClient.admitMax(r.Context(), r.Header); err != nil {
+				ctx, finish, err := routeContextClient.admitMax(r.Context(), r.Header)
+				if err != nil {
 					err.write(w)
 					return false
 				}
+				finishSubscription = finish
+				r = r.WithContext(ctx)
 			}
 			if resolved.caller() == (manager.Caller{}) && resolved.RateLimit == nil {
 				if model, ok := em.GetModel(modelName); ok && model.HasReservations() {
@@ -658,9 +669,12 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					return nil, manager.ErrModelNotFound.WithMessage(manager.ErrMsgModelNotFound, modelName)
 				}
 				if accessTokenClaims(apiKey).includedMax() {
-					if err := routeContextClient.admitMax(ctx, headers); err != nil {
+					held, finish, err := routeContextClient.admitMax(ctx, headers)
+					if err != nil {
 						return nil, err
 					}
+					finishSubscription = finish
+					ctx = held
 				}
 				caller, err := resolveCaller(modelName)
 				if err != nil {

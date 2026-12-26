@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,13 +10,12 @@ import (
 	"strings"
 	"time"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/tinfoilsh/confidential-model-router/manager"
-	usagereporting "github.com/tinfoilsh/usage-reporting-go"
+	"github.com/tinfoilsh/confidential-model-router/subscription"
 )
 
 const (
-	maxAdmissionPath     = "/api/internal/usage-reports/max/admit"
-	maxAdmissionTimeout  = 5 * time.Second
 	resetTimestampLayout = "2006-01-02 15:04 UTC"
 	resetRelativeMax     = 24 * time.Hour
 	hoursPerDay          = 24
@@ -30,6 +27,7 @@ type maxAllowanceDenial struct {
 	Limit    string    `json:"limit"`
 	ResetsAt time.Time `json:"resets_at"`
 	PlanName string    `json:"plan_name"`
+	Message  string    `json:"message"`
 }
 
 func formatResetDuration(d time.Duration) string {
@@ -59,6 +57,9 @@ func formatResetDuration(d time.Duration) string {
 }
 
 func formatMaxAllowanceMessage(denial maxAllowanceDenial, retrySeconds int, now time.Time) string {
+	if denial.Message != "" {
+		return denial.Message
+	}
 	plan := strings.TrimSpace(denial.PlanName)
 	if plan == "" {
 		plan = defaultPlanLabel
@@ -93,38 +94,20 @@ func formatMaxAllowanceMessage(denial maxAllowanceDenial, retrySeconds int, now 
 // A Max bearer is not a model credential. The control plane replaces it with
 // one while the subscriber is under every usage limit, so the answer is never
 // cached or reused.
-func (c *routeContextClient) admitMax(ctx context.Context, headers http.Header) *routeContextError {
+func (c *routeContextClient) admitMax(ctx context.Context, headers http.Header) (context.Context, func(), *routeContextError) {
 	fail := func() *routeContextError {
 		return &routeContextError{apiError: manager.ErrServer.WithStatus(http.StatusServiceUnavailable).WithMessage("Could not check subscription usage. Please retry.")}
 	}
 	if c == nil || c.httpClient == nil || *usageReporterSecret == "" {
-		return fail()
+		return ctx, nil, fail()
 	}
-	body, err := json.Marshal(struct {
-		Token string `json:"token"`
-	}{manager.BearerToken(headers.Get("Authorization"))})
-	if err != nil {
-		return fail()
+	client := subscription.Client{
+		BaseURL: strings.TrimSuffix(c.endpoint, routeContextPath), Transport: c.httpClient.Transport,
+		ReporterID: *usageReporterID, Secret: *usageReporterSecret,
 	}
-	ctx, cancel := context.WithTimeout(ctx, maxAdmissionTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(c.endpoint, routeContextPath)+maxAdmissionPath, bytes.NewReader(body))
+	resp, err := client.Admit(ctx, manager.BearerToken(headers.Get("Authorization")))
 	if err != nil {
-		return fail()
-	}
-	req.GetBody = nil
-	nonce := rand.Text()
-	ts := time.Now().UTC().Format(time.RFC3339Nano)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(usagereporting.HeaderReporterID, *usageReporterID)
-	req.Header.Set(usagereporting.HeaderTimestamp, ts)
-	req.Header.Set(usagereporting.HeaderNonce, nonce)
-	req.Header.Set(usagereporting.HeaderSignature, usagereporting.SignBatch(req.Method, req.URL.Path, *usageReporterID, ts, nonce, body, *usageReporterSecret))
-	client := *c.httpClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		return fail()
+		return ctx, nil, fail()
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
@@ -139,19 +122,20 @@ func (c *routeContextClient) admitMax(ctx context.Context, headers http.Header) 
 		if retrySeconds > 0 {
 			denial.retryAfter = strconv.Itoa(retrySeconds)
 		}
-		return denial
+		return ctx, nil, denial
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest:
-		return &routeContextError{apiError: manager.ErrInvalidRequest.WithStatus(resp.StatusCode).WithMessage("Subscription access is unavailable for this request.")}
+		return ctx, nil, &routeContextError{apiError: manager.ErrInvalidRequest.WithStatus(resp.StatusCode).WithMessage("Subscription access is unavailable for this request.")}
 	case http.StatusOK:
-		var grant struct {
-			Token string `json:"token"`
-		}
+		var grant subscription.Grant
 		if json.NewDecoder(io.LimitReader(resp.Body, routeContextResponseLimit)).Decode(&grant) != nil || grant.Token == "" {
-			return fail()
+			return ctx, nil, fail()
 		}
 		headers.Set("Authorization", "Bearer "+grant.Token)
-		return nil
+		held, finish := client.Hold(ctx, grant.LeaseID, func(err error) {
+			log.WithError(err).Warn("could not update subscription request lease")
+		})
+		return held, finish, nil
 	default:
-		return fail()
+		return ctx, nil, fail()
 	}
 }

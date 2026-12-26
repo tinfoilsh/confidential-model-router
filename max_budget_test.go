@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tinfoilsh/confidential-model-router/subscription"
 	usagereporting "github.com/tinfoilsh/usage-reporting-go"
 )
+
+const maxAdmissionPath = subscription.AdmitPath
 
 func TestFormatMaxAllowanceMessage(t *testing.T) {
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
@@ -19,6 +22,12 @@ func TestFormatMaxAllowanceMessage(t *testing.T) {
 		retrySeconds int
 		want         string
 	}{
+		{
+			name:         "agent concurrency uses the admission message",
+			denial:       maxAllowanceDenial{Limit: "concurrency", Message: "All agent slots are in use."},
+			retrySeconds: 5,
+			want:         "All agent slots are in use.",
+		},
 		{
 			name: "session reset within 24 hours",
 			denial: maxAllowanceDenial{
@@ -84,7 +93,7 @@ func TestMaxBudget429IncludesResetTime(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("Authorization", "Bearer client")
 	w := httptest.NewRecorder()
-	denial := client.admitMax(req.Context(), req.Header)
+	_, _, denial := client.admitMax(req.Context(), req.Header)
 	if denial == nil {
 		t.Fatal("expected rate limit denial")
 	}
@@ -111,7 +120,7 @@ func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
 				!usagereporting.VerifyBatch(r.Method, r.URL.Path, id, ts, nonce, body, *usageReporterSecret, sig) {
 				t.Error("invalid signed admission")
 			}
-			if string(body) != `{"token":"client"}` {
+			if string(body) != `{"token":"client","lease":true}` {
 				t.Error("unexpected admission fields")
 			}
 			w.Header().Set("Retry-After", "30")
@@ -123,7 +132,10 @@ func TestMaxBudgetExchangesCredentialOrRefuses(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		req.Header.Set("Authorization", "Bearer client")
 		w := httptest.NewRecorder()
-		denial := client.admitMax(req.Context(), req.Header)
+		_, finish, denial := client.admitMax(req.Context(), req.Header)
+		if finish != nil {
+			finish()
+		}
 		if denial != nil {
 			denial.write(w)
 		}

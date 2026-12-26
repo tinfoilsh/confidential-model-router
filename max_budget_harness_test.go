@@ -19,9 +19,14 @@ func TestMaxInputTokensExchangesBeforeTokenizing(t *testing.T) {
 	old := *usageReporterSecret
 	*usageReporterSecret = "test-secret"
 	t.Cleanup(func() { *usageReporterSecret = old })
-	var calls atomic.Int64
+	var calls, releases atomic.Int64
 	var exhausted atomic.Bool
 	_, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == usagereporting.IngestionPath+"/max/release" {
+			releases.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.URL.Path != maxAdmissionPath {
 			t.Errorf("unexpected lookup %s", r.URL.Path)
 		}
@@ -30,7 +35,7 @@ func TestMaxInputTokensExchangesBeforeTokenizing(t *testing.T) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
-		io.WriteString(w, `{"token":"model-credential"}`)
+		io.WriteString(w, `{"token":"model-credential","lease_id":"tokenizer"}`)
 	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.URL.Path != tokenizePath || r.Header.Get("Authorization") != "Bearer model-credential" {
@@ -50,7 +55,7 @@ func TestMaxInputTokensExchangesBeforeTokenizing(t *testing.T) {
 		}
 	}
 	exhausted.Store(true)
-	if rec := count(chatInputTokensPath); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "60" || calls.Load() != 2 {
+	if rec := count(chatInputTokensPath); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "60" || calls.Load() != 2 || releases.Load() != 2 {
 		t.Fatalf("denial: %d %v, tokenizer calls: %d", rec.Code, rec.Header(), calls.Load())
 	}
 }
@@ -59,13 +64,20 @@ func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
 	old := *usageReporterSecret
 	*usageReporterSecret = "test-secret"
 	t.Cleanup(func() { *usageReporterSecret = old })
-	var admissions, conversions, calls atomic.Int64
+	var admissions, conversions, calls, releases atomic.Int64
 	events := make(chan usagereporting.Event, 2)
 	em, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case maxAdmissionPath:
 			admissions.Add(1)
-			io.WriteString(w, `{"token":"max-dispatch"}`)
+			io.WriteString(w, `{"token":"max-dispatch","lease_id":"model-request"}`)
+		case usagereporting.IngestionPath + "/max/release":
+			releases.Add(1)
+			body, err := io.ReadAll(r.Body)
+			if err != nil || string(body) != `{"lease_id":"model-request"}` || calls.Load() != 1 {
+				t.Error("slot was not held until the final dispatch")
+			}
+			w.WriteHeader(http.StatusNoContent)
 		case usagereporting.IngestionPath:
 			var batch usagereporting.Batch
 			if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
@@ -102,7 +114,7 @@ func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
 		t.Fatalf("unexpected response %d: %s", rec.Code, rec.Body.String())
 	}
 	flush()
-	if admissions.Load() != 1 || conversions.Load() != 1 || calls.Load() != 1 || len(events) != 1 {
+	if admissions.Load() != 1 || conversions.Load() != 1 || calls.Load() != 1 || releases.Load() != 1 || len(events) != 1 {
 		t.Fatalf("admissions=%d conversions=%d dispatches=%d events=%d", admissions.Load(), conversions.Load(), calls.Load(), len(events))
 	}
 	if event := <-events; event.APIKey != "max-dispatch" {
