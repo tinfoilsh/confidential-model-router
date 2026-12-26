@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -45,6 +47,12 @@ func (c Client) post(ctx context.Context, path string, payload any) (*http.Respo
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
+	}
+	// Local test servers use literal loopback addresses. A debug configuration
+	// must still protect credentials sent to any remote host.
+	local := req.URL.Scheme == "http" && net.ParseIP(req.URL.Hostname()).IsLoopback()
+	if !local && (req.URL.Scheme != "https" || req.URL.Hostname() == "") {
+		return nil, errors.New("subscription admission requires HTTPS")
 	}
 	req.GetBody = nil
 	nonce, ts := rand.Text(), time.Now().UTC().Format(time.RFC3339Nano)

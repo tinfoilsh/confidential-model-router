@@ -15,6 +15,16 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
+func TestAdmissionRefusesPlaintextToRemoteHosts(t *testing.T) {
+	client := Client{BaseURL: "http://example.invalid", Transport: transport(func(req *http.Request) (*http.Response, error) {
+		t.Fatal("sent a credential over plaintext")
+		return nil, nil
+	})}
+	if resp, err := client.Admit(t.Context(), "test-token"); err == nil || resp != nil {
+		t.Fatal("expected a plaintext admission error")
+	}
+}
+
 func TestLeaseLifetime(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
