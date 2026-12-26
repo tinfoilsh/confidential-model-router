@@ -365,7 +365,7 @@ func TestRouteContextMetadataAvailability(t *testing.T) {
 	}
 }
 
-func TestMaxPlanQueuePriority(t *testing.T) {
+func TestAgentPlanQueuePriority(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload, path, priority, class string
 	}{

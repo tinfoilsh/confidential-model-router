@@ -15,7 +15,7 @@ import (
 	usagereporting "github.com/tinfoilsh/usage-reporting-go"
 )
 
-func TestMaxInputTokensExchangesBeforeTokenizing(t *testing.T) {
+func TestLegacyAgentInputTokensExchangesBeforeTokenizing(t *testing.T) {
 	old := *usageReporterSecret
 	*usageReporterSecret = "test-secret"
 	t.Cleanup(func() { *usageReporterSecret = old })
@@ -27,7 +27,7 @@ func TestMaxInputTokensExchangesBeforeTokenizing(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if r.URL.Path != maxAdmissionPath {
+		if r.URL.Path != agentAdmissionPath {
 			t.Errorf("unexpected lookup %s", r.URL.Path)
 		}
 		if exhausted.Load() {
@@ -60,7 +60,7 @@ func TestMaxInputTokensExchangesBeforeTokenizing(t *testing.T) {
 	}
 }
 
-func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
+func TestAgentRequestDispatchesWithAdmittedCredential(t *testing.T) {
 	old := *usageReporterSecret
 	*usageReporterSecret = "test-secret"
 	t.Cleanup(func() { *usageReporterSecret = old })
@@ -68,7 +68,7 @@ func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
 	events := make(chan usagereporting.Event, 2)
 	em, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case maxAdmissionPath:
+		case agentAdmissionPath:
 			admissions.Add(1)
 			io.WriteString(w, `{"token":"agent-dispatch","lease_id":"model-request"}`)
 		case usagereporting.IngestionPath + "/agents/release":

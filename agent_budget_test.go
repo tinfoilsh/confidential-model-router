@@ -12,9 +12,9 @@ import (
 	usagereporting "github.com/tinfoilsh/usage-reporting-go"
 )
 
-const maxAdmissionPath = subscription.AdmitPath
+const agentAdmissionPath = subscription.AdmitPath
 
-func TestFormatMaxAllowanceMessage(t *testing.T) {
+func TestFormatAgentAllowanceMessage(t *testing.T) {
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name         string
@@ -116,7 +116,7 @@ func TestAgentBudgetExchangesCredentialOrRefuses(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, err := io.ReadAll(r.Body)
 			id, ts, nonce, sig, headerErr := usagereporting.HeaderValues(r.Header)
-			if err != nil || headerErr != nil || r.URL.Path != maxAdmissionPath ||
+			if err != nil || headerErr != nil || r.URL.Path != agentAdmissionPath ||
 				!usagereporting.VerifyBatch(r.Method, r.URL.Path, id, ts, nonce, body, *usageReporterSecret, sig) {
 				t.Error("invalid signed admission")
 			}
