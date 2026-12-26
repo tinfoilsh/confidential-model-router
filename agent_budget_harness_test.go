@@ -15,7 +15,7 @@ import (
 	usagereporting "github.com/tinfoilsh/usage-reporting-go"
 )
 
-func TestLegacyAgentInputTokensExchangesBeforeTokenizing(t *testing.T) {
+func TestAgentInputTokensExchangesBeforeTokenizing(t *testing.T) {
 	old := *usageReporterSecret
 	*usageReporterSecret = "test-secret"
 	t.Cleanup(func() { *usageReporterSecret = old })
@@ -43,7 +43,7 @@ func TestLegacyAgentInputTokensExchangesBeforeTokenizing(t *testing.T) {
 		}
 		io.WriteString(w, `{"count":17}`)
 	}), "", false)
-	token := accessTokenForTest(`{"typ":"at+jwt"}`, `{"sub":"user","plan":"max","aud":"https://inference.tinfoil.sh/max"}`)
+	token := accessTokenForTest(`{"typ":"at+jwt"}`, `{"sub":"user","plan":"agent_plan","aud":"https://inference.tinfoil.sh/agents"}`)
 	count := func(path string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, admissionRequest(path, `{"model":"gpt-oss-120b","messages":[],"input":"hello"}`, token))

@@ -79,7 +79,8 @@ type routingClaims struct {
 }
 
 func (c routingClaims) includedAgentPlan() bool {
-	return c.Sub != "" && (c.Plan == agentPlan || c.Plan == legacyAgentPlan) && c.Billing == ""
+	// A plan marker requires admission. Only the control plane can authorize it.
+	return c.Sub != "" && c.Plan != "" && c.Billing == ""
 }
 
 // Only use unverified claims for classification that cannot grant privileges.
