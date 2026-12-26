@@ -370,7 +370,7 @@ func TestAgentPlanQueuePriority(t *testing.T) {
 		name, payload, path, priority, class string
 	}{
 		{"chat", `{"sub":"user","plan":"agent_plan","client_id":"tinfoil-chat"}`, "/v1/chat/completions", "2", "agent_plan"},
-		{"legacy", `{"sub":"user","plan":"max"}`, "/v1/responses", "2", "agent_plan"},
+		{"unrecognized plan requires admission", `{"sub":"user","plan":"unknown"}`, "/v1/responses", "2", "agent_plan"},
 		{"oauth", `{"sub":"user","plan":"agent_plan","client_id":"oauth_app","priority":-1}`, "/v1/responses", "2", "agent_plan"},
 		{"credits", `{"sub":"user","plan":"agent_plan","billing":"credits"}`, "/v1/completions", "", "none"},
 		{"ordinary", `{"sub":"user","product":"chat"}`, "/v1/chat/completions", "", "none"},

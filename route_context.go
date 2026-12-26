@@ -27,7 +27,6 @@ const (
 	demotedPriority           = 1
 	agentPlanPriority         = demotedPriority + 1
 	agentPlan                 = "agent_plan"
-	legacyAgentPlan           = "max"
 	decisionAllowed           = "allowed"
 	decisionDemote            = "demote"
 	decisionRejected          = "rejected"
