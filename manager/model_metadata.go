@@ -45,6 +45,7 @@ type openAIModelEntry struct {
 	Pricing         *ModelPricing        `json:"pricing"`
 	Intelligence    map[string]int       `json:"intelligence"`
 	ReasoningParams *autoroute.Reasoning `json:"reasoning_params"`
+	Aliases         []string             `json:"aliases"`
 }
 
 type openAIModelsList struct {
@@ -167,25 +168,43 @@ func (em *EnclaveManager) refreshModelMetadata() {
 			return
 		}
 
-		pricing := make(map[string]ModelPricing, len(parsed.Data))
-		intelligence := make(map[string]ModelIntelligence, len(parsed.Data))
-		for _, e := range parsed.Data {
-			if e.ID != "" && e.Pricing != nil && e.Pricing.valid() {
-				pricing[e.ID] = *e.Pricing
-			}
-			// Restrict to chat-shaped models so non-chat services that carry
-			// multimodal:true don't route PDFs as page images.
-			if e.ID == "" || (e.Type != "" && e.Type != "chat") {
-				continue
-			}
-			if validIntelligence(e.Intelligence) {
-				intelligence[e.ID] = ModelIntelligence{Scores: e.Intelligence, Reasoning: e.ReasoningParams}
-			}
-			if e.Multimodal {
-				em.multimodalModels.Store(e.ID, struct{}{})
-			}
+		pricing, intelligence, multimodal := indexModelMetadata(parsed.Data)
+		for _, name := range multimodal {
+			em.multimodalModels.Store(name, struct{}{})
 		}
 		em.modelPricing.Store(&pricing)
 		em.modelIntelligence.Store(&intelligence)
 	}()
+}
+
+// indexModelMetadata keys pricing and multimodal support by each model's name
+// and aliases, and auto-route scores by its name only, so that auto never
+// picks an alias.
+func indexModelMetadata(entries []openAIModelEntry) (map[string]ModelPricing, map[string]ModelIntelligence, []string) {
+	pricing := make(map[string]ModelPricing, len(entries))
+	intelligence := make(map[string]ModelIntelligence, len(entries))
+	var multimodal []string
+	for _, e := range entries {
+		if e.ID == "" {
+			continue
+		}
+		names := append([]string{e.ID}, e.Aliases...)
+		if e.Pricing != nil && e.Pricing.valid() {
+			for _, name := range names {
+				pricing[name] = *e.Pricing
+			}
+		}
+		// Restrict to chat-shaped models so non-chat services that carry
+		// multimodal:true don't route PDFs as page images.
+		if e.Type != "" && e.Type != "chat" {
+			continue
+		}
+		if validIntelligence(e.Intelligence) {
+			intelligence[e.ID] = ModelIntelligence{Scores: e.Intelligence, Reasoning: e.ReasoningParams}
+		}
+		if e.Multimodal {
+			multimodal = append(multimodal, names...)
+		}
+	}
+	return pricing, intelligence, multimodal
 }
