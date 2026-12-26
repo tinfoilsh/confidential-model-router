@@ -15,19 +15,19 @@ import (
 	usagereporting "github.com/tinfoilsh/usage-reporting-go"
 )
 
-func TestMaxInputTokensExchangesBeforeTokenizing(t *testing.T) {
+func TestLegacyAgentInputTokensExchangesBeforeTokenizing(t *testing.T) {
 	old := *usageReporterSecret
 	*usageReporterSecret = "test-secret"
 	t.Cleanup(func() { *usageReporterSecret = old })
 	var calls, releases atomic.Int64
 	var exhausted atomic.Bool
 	_, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == usagereporting.IngestionPath+"/max/release" {
+		if r.URL.Path == usagereporting.IngestionPath+"/agents/release" {
 			releases.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if r.URL.Path != maxAdmissionPath {
+		if r.URL.Path != agentAdmissionPath {
 			t.Errorf("unexpected lookup %s", r.URL.Path)
 		}
 		if exhausted.Load() {
@@ -60,7 +60,7 @@ func TestMaxInputTokensExchangesBeforeTokenizing(t *testing.T) {
 	}
 }
 
-func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
+func TestAgentRequestDispatchesWithAdmittedCredential(t *testing.T) {
 	old := *usageReporterSecret
 	*usageReporterSecret = "test-secret"
 	t.Cleanup(func() { *usageReporterSecret = old })
@@ -68,10 +68,10 @@ func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
 	events := make(chan usagereporting.Event, 2)
 	em, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case maxAdmissionPath:
+		case agentAdmissionPath:
 			admissions.Add(1)
-			io.WriteString(w, `{"token":"max-dispatch","lease_id":"model-request"}`)
-		case usagereporting.IngestionPath + "/max/release":
+			io.WriteString(w, `{"token":"agent-dispatch","lease_id":"model-request"}`)
+		case usagereporting.IngestionPath + "/agents/release":
 			releases.Add(1)
 			body, err := io.ReadAll(r.Body)
 			if err != nil || string(body) != `{"lease_id":"model-request"}` || calls.Load() != 1 {
@@ -91,7 +91,7 @@ func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
 	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer max-dispatch" {
+		if r.Header.Get("Authorization") != "Bearer agent-dispatch" {
 			t.Errorf("%s received the client's credential", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -107,7 +107,7 @@ func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
 		io.WriteString(w, `{"id":"answer","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`)
 	}), "", false)
 	flush := manager.EnableBillingForTest(em)
-	token := accessTokenForTest(`{"typ":"at+jwt"}`, `{"sub":"user","plan":"max"}`)
+	token := accessTokenForTest(`{"typ":"at+jwt"}`, `{"sub":"user","plan":"agent_plan"}`)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, admissionRequest("/v1/chat/completions", `{"model":"gpt-oss-120b","messages":[{"role":"user","content":[{"type":"file","file":{"filename":"test.pdf","file_data":"data:application/pdf;base64,JVBERi0="}}]}],"priority":-1}`, token))
 	if rec.Code != http.StatusOK {
@@ -117,7 +117,7 @@ func TestMaxRequestDispatchesWithAdmittedCredential(t *testing.T) {
 	if admissions.Load() != 1 || conversions.Load() != 1 || calls.Load() != 1 || releases.Load() != 1 || len(events) != 1 {
 		t.Fatalf("admissions=%d conversions=%d dispatches=%d events=%d", admissions.Load(), conversions.Load(), calls.Load(), len(events))
 	}
-	if event := <-events; event.APIKey != "max-dispatch" {
+	if event := <-events; event.APIKey != "agent-dispatch" {
 		t.Error("usage was reported under the client's credential")
 	}
 }

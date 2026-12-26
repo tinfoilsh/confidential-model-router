@@ -25,8 +25,9 @@ const (
 	routeContextMaxRefreshes  = 256
 	routeMetadataRefreshTTL   = time.Minute
 	demotedPriority           = 1
-	maxPlanPriority           = demotedPriority + 1
-	maxPlan                   = "max"
+	agentPlanPriority         = demotedPriority + 1
+	agentPlan                 = "agent_plan"
+	legacyAgentPlan           = "max"
 	decisionAllowed           = "allowed"
 	decisionDemote            = "demote"
 	decisionRejected          = "rejected"
@@ -61,7 +62,7 @@ type routeContext struct {
 
 	// Usage a Max plan includes, as the token's own claims state it. It
 	// queues last and never skips the queue, whatever Priority grants.
-	includedMax bool
+	includedAgentPlan bool
 
 	// Failed metadata lookups must not replace a cached identity with an empty one.
 	unavailable bool
@@ -158,7 +159,7 @@ func (c *routeContextClient) Lookup(ctx context.Context, apiKey, model string) (
 		return routeContext{}, &routeContextError{apiError: manager.ErrInvalidRequest.WithParam("model").WithMessage(manager.ErrMsgMissingParam, "model")}
 	}
 	if claims := accessTokenClaims(apiKey); claims.Sub != "" {
-		return routeContext{includedMax: claims.includedMax()}, nil
+		return routeContext{includedAgentPlan: claims.includedAgentPlan()}, nil
 	}
 	if c == nil {
 		return routeContextUnavailable(model, "configuration"), nil
@@ -377,7 +378,7 @@ func applyRateDecision(model string, decision *routeRateLimit) *routeContextErro
 // caller. Only the priority field carries that grant; the quota decision
 // never does.
 func (r routeContext) skipsQueue() bool {
-	return !r.includedMax && r.Priority != nil
+	return !r.includedAgentPlan && r.Priority != nil
 }
 
 // priorityPaths are the endpoints whose engine request schema accepts a
@@ -402,8 +403,8 @@ func (r routeContext) applyPriority(header http.Header, body map[string]any, pat
 		return
 	}
 	priority := 0
-	if r.includedMax {
-		priority = maxPlanPriority
+	if r.includedAgentPlan {
+		priority = agentPlanPriority
 	} else if r.Priority != nil {
 		priority = *r.Priority
 		manager.PriorityAssignmentsTotal.WithLabelValues(model).Inc()

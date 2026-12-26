@@ -23,7 +23,7 @@ const (
 	defaultPlanLabel     = "Tinfoil subscription"
 )
 
-type maxAllowanceDenial struct {
+type planAllowanceDenial struct {
 	Limit    string    `json:"limit"`
 	ResetsAt time.Time `json:"resets_at"`
 	PlanName string    `json:"plan_name"`
@@ -56,7 +56,7 @@ func formatResetDuration(d time.Duration) string {
 	}
 }
 
-func formatMaxAllowanceMessage(denial maxAllowanceDenial, retrySeconds int, now time.Time) string {
+func formatPlanAllowanceMessage(denial planAllowanceDenial, retrySeconds int, now time.Time) string {
 	if denial.Message != "" {
 		return denial.Message
 	}
@@ -94,7 +94,7 @@ func formatMaxAllowanceMessage(denial maxAllowanceDenial, retrySeconds int, now 
 // A Max bearer is not a model credential. The control plane replaces it with
 // one while the subscriber is under every usage limit, so the answer is never
 // cached or reused.
-func (c *routeContextClient) admitMax(ctx context.Context, headers http.Header) (context.Context, func(), *routeContextError) {
+func (c *routeContextClient) admitAgent(ctx context.Context, headers http.Header) (context.Context, func(), *routeContextError) {
 	fail := func() *routeContextError {
 		return &routeContextError{apiError: manager.ErrServer.WithStatus(http.StatusServiceUnavailable).WithMessage("Could not check subscription usage. Please retry.")}
 	}
@@ -112,13 +112,13 @@ func (c *routeContextClient) admitMax(ctx context.Context, headers http.Header) 
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:
-		var info maxAllowanceDenial
+		var info planAllowanceDenial
 		_ = json.NewDecoder(io.LimitReader(resp.Body, routeContextResponseLimit)).Decode(&info)
 		retrySeconds := 0
 		if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
 			retrySeconds = seconds
 		}
-		denial := &routeContextError{apiError: manager.ErrRateLimited.WithMessage("%s", formatMaxAllowanceMessage(info, retrySeconds, time.Now().UTC()))}
+		denial := &routeContextError{apiError: manager.ErrRateLimited.WithMessage("%s", formatPlanAllowanceMessage(info, retrySeconds, time.Now().UTC()))}
 		if retrySeconds > 0 {
 			denial.retryAfter = strconv.Itoa(retrySeconds)
 		}

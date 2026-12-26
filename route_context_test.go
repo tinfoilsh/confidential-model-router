@@ -365,15 +365,16 @@ func TestRouteContextMetadataAvailability(t *testing.T) {
 	}
 }
 
-func TestMaxPlanQueuePriority(t *testing.T) {
+func TestAgentPlanQueuePriority(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload, path, priority, class string
 	}{
-		{"chat", `{"sub":"user","plan":"max","client_id":"tinfoil-chat"}`, "/v1/chat/completions", "2", "max"},
-		{"oauth", `{"sub":"user","plan":"max","client_id":"oauth_app","priority":-1}`, "/v1/responses", "2", "max"},
-		{"credits", `{"sub":"user","plan":"max","billing":"credits"}`, "/v1/completions", "", "none"},
+		{"chat", `{"sub":"user","plan":"agent_plan","client_id":"tinfoil-chat"}`, "/v1/chat/completions", "2", "agent_plan"},
+		{"legacy", `{"sub":"user","plan":"max"}`, "/v1/responses", "2", "agent_plan"},
+		{"oauth", `{"sub":"user","plan":"agent_plan","client_id":"oauth_app","priority":-1}`, "/v1/responses", "2", "agent_plan"},
+		{"credits", `{"sub":"user","plan":"agent_plan","billing":"credits"}`, "/v1/completions", "", "none"},
 		{"ordinary", `{"sub":"user","product":"chat"}`, "/v1/chat/completions", "", "none"},
-		{"unsupported", `{"sub":"user","plan":"max"}`, "/v1/embeddings", "", "max"},
+		{"unsupported", `{"sub":"user","plan":"agent_plan"}`, "/v1/embeddings", "", "agent_plan"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token := accessTokenForTest(`{"typ":"at+jwt"}`, tc.payload)

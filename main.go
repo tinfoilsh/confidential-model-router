@@ -78,8 +78,8 @@ type routingClaims struct {
 	Billing string `json:"billing"`
 }
 
-func (c routingClaims) includedMax() bool {
-	return c.Sub != "" && c.Plan == maxPlan && c.Billing == ""
+func (c routingClaims) includedAgentPlan() bool {
+	return c.Sub != "" && (c.Plan == agentPlan || c.Plan == legacyAgentPlan) && c.Billing == ""
 }
 
 // Only use unverified claims for classification that cannot grant privileges.
@@ -635,8 +635,8 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			}
 			// Every later dispatch, internal or not, reads the credential from
 			// the request, so Max swaps it here.
-			if resolved.includedMax {
-				ctx, finish, err := routeContextClient.admitMax(r.Context(), r.Header)
+			if resolved.includedAgentPlan {
+				ctx, finish, err := routeContextClient.admitAgent(r.Context(), r.Header)
 				if err != nil {
 					err.write(w)
 					return false
@@ -668,8 +668,8 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				if _, found := em.GetModel(modelName); !found {
 					return nil, manager.ErrModelNotFound.WithMessage(manager.ErrMsgModelNotFound, modelName)
 				}
-				if accessTokenClaims(apiKey).includedMax() {
-					held, finish, err := routeContextClient.admitMax(ctx, headers)
+				if accessTokenClaims(apiKey).includedAgentPlan() {
+					held, finish, err := routeContextClient.admitAgent(ctx, headers)
 					if err != nil {
 						return nil, err
 					}

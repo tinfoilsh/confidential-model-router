@@ -24,8 +24,8 @@ var latencyMetricPaths = map[string]bool{
 }
 
 func (r routeContext) priorityClass() string {
-	if r.includedMax {
-		return maxPlan
+	if r.includedAgentPlan {
+		return agentPlan
 	}
 	if r.skipsQueue() {
 		return "configured"

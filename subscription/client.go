@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	AdmitPath     = usagereporting.IngestionPath + "/max/admit"
-	renewPath     = usagereporting.IngestionPath + "/max/renew"
-	releasePath   = usagereporting.IngestionPath + "/max/release"
+	AdmitPath     = usagereporting.IngestionPath + "/agents/admit"
+	renewPath     = usagereporting.IngestionPath + "/agents/renew"
+	releasePath   = usagereporting.IngestionPath + "/agents/release"
 	callTimeout   = 5 * time.Second
 	renewInterval = time.Minute
 	// Stop before the three-minute lease expires, allowing one transient failure.
