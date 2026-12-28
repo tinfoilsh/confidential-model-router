@@ -2,10 +2,32 @@ package manager
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/tinfoilsh/confidential-model-router/config"
 )
+
+func TestRefreshIncludesUnlistedModelPricingAndVision(t *testing.T) {
+	const alias = "deepseek-v4-1-flash-1214"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.URL.Query().Get("include_silent_deprecations") != "true" {
+			io.WriteString(w, `{"data":[]}`)
+			return
+		}
+		io.WriteString(w, `{"data":[{"id":"deepseek-v4-1-flash-1214","type":"chat","multimodal":true,"pricing":{"inputTokenPricePer1M":0.6,"outputTokenPricePer1M":1.45}}]}`)
+	}))
+	defer server.Close()
+	em := &EnclaveManager{controlPlaneURL: server.URL}
+	em.refreshModelMetadata()
+	waitFor(t, func() bool { return em.modelIntelligence.Load() != nil })
+	pricing, ok := em.ModelPricing(alias)
+	if !ok || pricing.InputTokenPricePer1M != 0.6 || pricing.OutputTokenPricePer1M != 1.45 || !em.IsMultimodal(alias) {
+		t.Fatalf("unlisted model: pricing=%+v found=%v vision=%v", pricing, ok, em.IsMultimodal(alias))
+	}
+}
 
 func TestModelIntelligenceJSONAndLookup(t *testing.T) {
 	var models openAIModelsList
