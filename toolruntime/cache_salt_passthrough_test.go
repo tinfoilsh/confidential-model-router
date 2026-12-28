@@ -84,3 +84,35 @@ func TestResponsesStreamRequestKeepsCacheSalt(t *testing.T) {
 		t.Error("responses stream request not marked streaming")
 	}
 }
+
+// The replica partitions its cache by the caller's cache secret, so every
+// upstream request the loop builds must carry it like the salt.
+func TestLoopRequestsKeepCacheSecret(t *testing.T) {
+	const secret = "secret-123"
+	chatBody := func() map[string]any {
+		return map[string]any{"model": "m", "messages": []any{}, "user_cache_secret": secret}
+	}
+	responsesBody := func() map[string]any {
+		return map[string]any{"model": "m", "input": []any{}, "user_cache_secret": secret}
+	}
+	chat := newChatLoopAdapter(chatBody(), nil, nil, nil, "m", http.Header{}, nil)
+	chatInitial := chat.buildInitialRequest()
+	responses := newResponsesLoopAdapter(responsesBody(), nil, nil, nil, nil)
+	responsesInitial := responses.buildInitialRequest()
+
+	requests := map[string]map[string]any{
+		"chat initial":           chatInitial,
+		"chat continuation":      chat.applyToolOutputs(chatInitial, map[string]any{"role": "assistant"}, []toolOutput{{callID: "c1", output: "x"}}),
+		"chat forced final":      chat.forcedFinalRequest(chatInitial),
+		"chat stream":            buildChatStreamRequest(chatBody(), nil, nil),
+		"responses initial":      responsesInitial,
+		"responses continuation": responses.applyToolOutputs(nil, []any{}, []toolOutput{{callID: "c1", output: "x"}}),
+		"responses forced final": responses.forcedFinalRequest(responsesInitial),
+		"responses stream":       buildResponsesStreamRequest(responsesBody(), nil, nil),
+	}
+	for name, req := range requests {
+		if got, _ := req["user_cache_secret"].(string); got != secret {
+			t.Errorf("%s user_cache_secret = %q, want %q", name, got, secret)
+		}
+	}
+}

@@ -24,17 +24,18 @@ func jwtWithSubject(sub string) string {
 
 func TestApplyCacheSaltStripsFieldsUnconditionally(t *testing.T) {
 	// Stripping must not depend on the flag, the path, or the identity: a
-	// client-supplied cache_salt must never pass through, and the
-	// user_cache_secret must never reach the engine.
+	// client-supplied cache_salt must never pass through. Keeping the
+	// user_cache_secret depends on the path alone.
 	cases := []struct {
-		name    string
-		path    string
-		apiKey  string
-		enabled bool
+		name       string
+		path       string
+		apiKey     string
+		enabled    bool
+		wantSecret bool
 	}{
-		{"disabled", "/v1/chat/completions", "tenant-a", false},
-		{"non-allowlisted path", "/v1/embeddings", "tenant-a", true},
-		{"empty identity", "/v1/chat/completions", "", true},
+		{"disabled", "/v1/chat/completions", "tenant-a", false, true},
+		{"non-allowlisted path", "/v1/embeddings", "tenant-a", true, false},
+		{"empty identity", "/v1/chat/completions", "", true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,8 +51,8 @@ func TestApplyCacheSaltStripsFieldsUnconditionally(t *testing.T) {
 			if _, ok := body["cache_salt"]; ok {
 				t.Error("client-supplied cache_salt survived")
 			}
-			if _, ok := body["user_cache_secret"]; ok {
-				t.Error("user_cache_secret survived")
+			if got, ok := body["user_cache_secret"]; ok != tc.wantSecret || (ok && got != "s1") {
+				t.Errorf("user_cache_secret = %v (present %v), want present %v", got, ok, tc.wantSecret)
 			}
 		})
 	}
@@ -60,42 +61,56 @@ func TestApplyCacheSaltStripsFieldsUnconditionally(t *testing.T) {
 func TestApplyCacheSaltModes(t *testing.T) {
 	tenantSalt, _ := cachesalt.Derive("tenant-a", "")
 	userSalt, _ := cachesalt.Derive("tenant-a", "s1")
+	longestSecret := strings.Repeat("s", maxReplicaCacheSecretBytes)
+	longestSalt, _ := cachesalt.Derive("tenant-a", longestSecret)
+	overlongSalt, _ := cachesalt.Derive("tenant-a", longestSecret+"s")
 
 	cases := []struct {
-		name     string
-		body     map[string]any
-		wantSalt string
-		wantMode cachesalt.Mode
+		name       string
+		body       map[string]any
+		wantSalt   string
+		wantMode   cachesalt.Mode
+		wantSecret string
 	}{
 		{
 			"no secret: tenant namespace",
 			map[string]any{"model": "m"},
-			tenantSalt, cachesalt.ModeTenant,
+			tenantSalt, cachesalt.ModeTenant, "",
 		},
 		{
 			"secret: per-user namespace",
 			map[string]any{"model": "m", "user_cache_secret": "s1"},
-			userSalt, cachesalt.ModeUser,
+			userSalt, cachesalt.ModeUser, "s1",
+		},
+		{
+			"longest secret a replica accepts",
+			map[string]any{"model": "m", "user_cache_secret": longestSecret},
+			longestSalt, cachesalt.ModeUser, longestSecret,
+		},
+		{
+			"longer secret shapes the salt only",
+			map[string]any{"model": "m", "user_cache_secret": longestSecret + "s"},
+			overlongSalt, cachesalt.ModeUser, "",
 		},
 		{
 			"empty-string secret is absent",
 			map[string]any{"model": "m", "user_cache_secret": ""},
-			tenantSalt, cachesalt.ModeTenant,
+			tenantSalt, cachesalt.ModeTenant, "",
 		},
 		{
 			"null secret is absent",
 			map[string]any{"model": "m", "user_cache_secret": nil},
-			tenantSalt, cachesalt.ModeTenant,
+			tenantSalt, cachesalt.ModeTenant, "",
 		},
 		{
 			"non-string secret is absent",
 			map[string]any{"model": "m", "user_cache_secret": float64(42)},
-			tenantSalt, cachesalt.ModeTenant,
+			tenantSalt, cachesalt.ModeTenant, "",
 		},
 		{
 			"client salt is replaced, not honored",
 			map[string]any{"model": "m", "cache_salt": "client-chosen"},
-			tenantSalt, cachesalt.ModeTenant,
+			tenantSalt, cachesalt.ModeTenant, "",
 		},
 	}
 	for _, tc := range cases {
@@ -107,8 +122,8 @@ func TestApplyCacheSaltModes(t *testing.T) {
 			if got, _ := tc.body["cache_salt"].(string); got != tc.wantSalt {
 				t.Errorf("cache_salt = %q, want %q", got, tc.wantSalt)
 			}
-			if _, ok := tc.body["user_cache_secret"]; ok {
-				t.Error("user_cache_secret survived")
+			if got, ok := tc.body["user_cache_secret"]; ok != (tc.wantSecret != "") || (ok && got != tc.wantSecret) {
+				t.Errorf("user_cache_secret = %v (present %v), want %q", got, ok, tc.wantSecret)
 			}
 		})
 	}
@@ -122,6 +137,7 @@ func TestApplyCacheSaltEndpointAllowlist(t *testing.T) {
 		{"/v1/chat/completions", true},
 		{"/v1/completions", true},
 		{"/v1/responses", true},
+		{"/v1/decisions", true},
 		{"/v1/embeddings", false},
 		{"/v1/audio/speech", false},
 		{"/v1/convert/file", false},
@@ -129,11 +145,14 @@ func TestApplyCacheSaltEndpointAllowlist(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
-			body := map[string]any{"model": "m"}
+			body := map[string]any{"model": "m", "user_cache_secret": "s1"}
 			mode := applyCacheSalt(body, tc.path, "tenant-a", true)
 			_, injected := body["cache_salt"]
 			if injected != tc.inject {
 				t.Errorf("injected = %v, want %v", injected, tc.inject)
+			}
+			if _, kept := body["user_cache_secret"]; kept != tc.inject {
+				t.Errorf("user_cache_secret kept = %v, want %v", kept, tc.inject)
 			}
 			if tc.inject && mode == cachesalt.ModeNone {
 				t.Error("injected but mode is ModeNone")
