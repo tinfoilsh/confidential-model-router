@@ -16,6 +16,7 @@ import (
 
 const (
 	modelMetadataHTTPTimeout = 10 * time.Second
+	modelMetadataPath        = "/v1/models?include_silent_deprecations=true"
 
 	// maxIntelligenceScore is the upper bound of the Artificial Analysis
 	// Intelligence Index, which the control plane publishes per model and
@@ -144,7 +145,7 @@ func (em *EnclaveManager) refreshModelMetadata() {
 		ctx, cancel := context.WithTimeout(context.Background(), modelMetadataHTTPTimeout)
 		defer cancel()
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, em.controlPlaneURL+"/v1/models", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, em.controlPlaneURL+modelMetadataPath, nil)
 		if err != nil {
 			log.Debugf("multimodal refresh: build request: %v", err)
 			return
