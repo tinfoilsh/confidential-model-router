@@ -45,7 +45,7 @@ models:
     project: tinfoil-inference/small-models
 
   deepseek-v4-1-flash:
-    project: tinfoil-inference/deepseek-v4-1-flash
+    project: tinfoil-inference/deepseek-v4-1-flash-1214
 
   deepseek-v4-1-flash-1214:
     project: tinfoil-inference/deepseek-v4-1-flash-1214
