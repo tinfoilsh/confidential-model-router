@@ -14,6 +14,7 @@ import (
 )
 
 const tinfoilModeFieldName = "tinfoil_mode"
+const pageLabelFormat = "Page %d of %d"
 
 // Parameter paths reported in file-input validation errors.
 const (
@@ -372,7 +373,7 @@ func renderDecodedFile(
 	parts := make([]any, 0, 1+2*len(result.Pages))
 	parts = append(parts, textPart(fmt.Sprintf("[Attached file: %s]", decoded.filename)))
 	for _, p := range result.Pages {
-		parts = append(parts, textPart(renderPageHeader(p)))
+		parts = append(parts, textPart(renderPageHeader(p, len(result.Pages))))
 		if p.Image != "" {
 			parts = append(parts, shape.imagePart("data:image/png;base64,"+p.Image))
 		}
@@ -380,8 +381,8 @@ func renderDecodedFile(
 	return parts, nil
 }
 
-func renderPageHeader(p manager.ConvertedPage) string {
-	label := fmt.Sprintf("Page %d", p.Page)
+func renderPageHeader(p manager.ConvertedPage, pageCount int) string {
+	label := fmt.Sprintf(pageLabelFormat, p.Page, pageCount)
 	if p.IsScanned {
 		label += " (scanned)"
 	}

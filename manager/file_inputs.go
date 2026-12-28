@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -38,6 +39,8 @@ func (m FileConversionMode) IsValid() bool {
 // maxDocumentErrorDetailBytes bounds how much of the doc-upload enclave's
 // error body is echoed to the client.
 const maxDocumentErrorDetailBytes = 512
+
+const pageLabelsParam = "page_labels"
 
 // Client-facing messages for document processing failures.
 const (
@@ -155,12 +158,16 @@ func (em *EnclaveManager) ConvertFile(
 		return nil, fileConversionError(http.StatusInternalServerError, errMsgDocumentBuildRequest)
 	}
 
-	url := "https://" + enclave.host + "/v1/convert/file"
+	query := url.Values{}
 	if mode != "" {
-		url += "?mode=" + string(mode)
+		query.Set("mode", string(mode))
+	}
+	if mode != FileConversionModeImages {
+		query.Set(pageLabelsParam, "true")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body.Bytes()))
+	endpoint := url.URL{Scheme: "https", Host: enclave.host, Path: "/v1/convert/file", RawQuery: query.Encode()}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body.Bytes()))
 	if err != nil {
 		return nil, fileConversionError(http.StatusInternalServerError, errMsgDocumentBuildRequest)
 	}

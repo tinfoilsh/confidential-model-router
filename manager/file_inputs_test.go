@@ -3,6 +3,7 @@ package manager
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,6 +77,33 @@ func TestSanitizeMultipartContentType(t *testing.T) {
 				t.Fatalf("sanitizeMultipartContentType(%q) = %q, want %q", tt.input, got, tt.expected)
 			}
 		})
+	}
+}
+
+type fileInputClient struct {
+	*stubClient
+}
+
+func (c fileInputClient) RoundTrip(req *http.Request) (*http.Response, error) {
+	query := req.URL.Query()
+	if query.Get("mode") != "text" || query.Get("page_labels") != "true" {
+		return nil, fmt.Errorf("unexpected document conversion query: %v", query)
+	}
+	const response = `{"document":{"page_count":2,"md_content":"[PDF page 1 of 2]\n\nA\n\n---\n\n[PDF page 2 of 2]\n\nB"}}`
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(response))}, nil
+}
+
+func TestConvertFileRequestsNumberedPDFText(t *testing.T) {
+	const host = "converter.example"
+	model := newTestModel(host)
+	model.Enclaves[host].client = fileInputClient{&stubClient{}}
+	em := newTestManager(map[string]*Model{"doc-upload": model})
+	got, err := em.ConvertFile(t.Context(), "", "doc.pdf", "application/pdf", []byte("%PDF"), FileConversionModeText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MDContent != "[PDF page 1 of 2]\n\nA\n\n---\n\n[PDF page 2 of 2]\n\nB" {
+		t.Fatalf("unexpected numbered attachment: %q", got.MDContent)
 	}
 }
 

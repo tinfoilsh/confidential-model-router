@@ -409,9 +409,9 @@ func TestRewriteBase64FilesEmitsMultimodalContentForImagesMode(t *testing.T) {
 				t.Fatalf("expected file header + 2*(text+image) = 5 parts, got %d", len(parts))
 			}
 			assertTextPart(t, parts[0], tc.expectedTextType, "[Attached file: doc.pdf]")
-			assertTextPart(t, parts[1], tc.expectedTextType, "Page 1:\npage one text")
+			assertTextPart(t, parts[1], tc.expectedTextType, "Page 1 of 2:\npage one text")
 			assertPartType(t, parts[2], tc.expectedImageType)
-			assertTextPart(t, parts[3], tc.expectedTextType, "Page 2 (scanned):")
+			assertTextPart(t, parts[3], tc.expectedTextType, "Page 2 of 2 (scanned):")
 			assertPartType(t, parts[4], tc.expectedImageType)
 
 			urlGetter := responsesImagePartURL
