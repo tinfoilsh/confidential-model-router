@@ -1,5 +1,13 @@
 package toolruntime
 
+import (
+	"strings"
+
+	"github.com/tinfoilsh/confidential-model-router/manager"
+)
+
+const noTools = "none"
+
 // Profile identifies one built-in tool family the router dials as an MCP server.
 type Profile struct {
 	Name            string // stable identifier used in detectors and logs
@@ -56,6 +64,48 @@ func descriptorForProfile(profileName string) *Descriptor {
 	for i := range profiles {
 		if profiles[i].Profile.Name == profileName {
 			return &profiles[i]
+		}
+	}
+	return nil
+}
+
+// A nil allowlist leaves tools unrestricted. An empty one forbids all built-ins.
+type AllowedTools map[string]bool
+
+func ParseAllowedTools(values []string) (AllowedTools, *manager.APIError) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	if len(values) != 1 {
+		return nil, manager.ErrInvalidRequest.WithMessage(manager.ErrMsgInvalidAllowedToolsHeader)
+	}
+	allowed := make(AllowedTools)
+	if value := strings.TrimSpace(values[0]); value != noTools {
+		for name := range strings.SplitSeq(value, ",") {
+			name = strings.TrimSpace(name)
+			if descriptorForProfile(name) == nil || allowed[name] {
+				return nil, manager.ErrInvalidRequest.WithMessage(manager.ErrMsgInvalidAllowedToolsHeader)
+			}
+			allowed[name] = true
+		}
+	}
+	return allowed, nil
+}
+
+// CheckAllowedTools covers both built-in tool loops and direct requests to
+// their backing models. Client-defined functions run outside the router.
+func (allowed AllowedTools) CheckAllowedTools(model string, active []Profile) *manager.APIError {
+	if allowed == nil {
+		return nil
+	}
+	for _, p := range active {
+		if !allowed[p.Name] {
+			return manager.ErrInvalidRequest.WithMessage(manager.ErrMsgToolNotAllowed, p.Name)
+		}
+	}
+	for _, d := range profiles {
+		if model == d.Profile.ToolServerModel && !allowed[d.Profile.Name] {
+			return manager.ErrInvalidRequest.WithMessage(manager.ErrMsgToolNotAllowed, d.Profile.Name)
 		}
 	}
 	return nil

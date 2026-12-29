@@ -549,6 +549,7 @@ func emitBillingEvent(em *manager.EnclaveManager, r *http.Request, response *ups
 		CompletionTokens:   completionTokens,
 		TotalTokens:        totalTokens,
 		RequestID:          responseRequestID(response.header, r.Header),
+		ClientRequestID:    billing.ClientRequestID(r.Context()),
 		Enclave:            response.header.Get("Tinfoil-Enclave"),
 		RequestPath:        r.URL.Path,
 		Streaming:          streaming,
