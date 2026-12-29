@@ -47,6 +47,7 @@ const (
 	// replacing n in the request body.
 	CompletionCountRequestHeader = "X-Tinfoil-Completion-Count"
 	AllowedToolsRequestHeader    = "X-Tinfoil-Allowed-Tools"
+	ClientRequestIDHeader        = "X-Tinfoil-Client-Request-Id"
 	// PriorityRequestHeader carries the queue priority the router assigns to
 	// a request, for model servers that read it from a header. A caller's own
 	// value is removed.
@@ -352,6 +353,7 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 				APIKey:           apiKey,
 				Model:            modelName,
 				RequestID:        requestID,
+				ClientRequestID:  billing.ClientRequestID(req.Context()),
 				Enclave:          host,
 				RequestPath:      requestPath,
 				Streaming:        streaming,
@@ -452,6 +454,7 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 						CompletionTokens:   usage.CompletionTokens,
 						TotalTokens:        usage.TotalTokens,
 						RequestID:          requestID,
+						ClientRequestID:    billing.ClientRequestID(req.Context()),
 						Enclave:            host,
 						RequestPath:        requestPath,
 						Streaming:          streaming,

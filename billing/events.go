@@ -14,6 +14,8 @@ import (
 	usageclient "github.com/tinfoilsh/usage-reporting-go/client"
 )
 
+const clientRequestIDAttribute = "client_request_id"
+
 // Event represents a billing event with token usage. CachedPromptTokens is the
 // subset of PromptTokens that the model served from its prompt cache; the
 // uncached portion is derived downstream.
@@ -26,6 +28,7 @@ type Event struct {
 	CompletionTokens   int       `json:"completion_tokens"`
 	TotalTokens        int       `json:"total_tokens"`
 	RequestID          string    `json:"request_id"`
+	ClientRequestID    string    `json:"-"`
 	Enclave            string    `json:"enclave"`
 	RequestPath        string    `json:"request_path"`
 	Streaming          bool      `json:"streaming"`
@@ -105,6 +108,15 @@ func (c *Collector) AddEvent(event Event) {
 			})
 		}
 
+		attributes := map[string]string{
+			"model":     event.Model,
+			"route":     event.RequestPath,
+			"streaming": fmt.Sprintf("%t", event.Streaming),
+			"enclave":   event.Enclave,
+		}
+		if event.ClientRequestID != "" {
+			attributes[clientRequestIDAttribute] = event.ClientRequestID
+		}
 		c.reporter.AddEvent(usagereporting.Event{
 			RequestID:  event.RequestID,
 			OccurredAt: event.Timestamp,
@@ -115,12 +127,7 @@ func (c *Collector) AddEvent(event Event) {
 			},
 			CustomerRequests: event.CustomerRequests,
 			Meters:           meters,
-			Attributes: map[string]string{
-				"model":     event.Model,
-				"route":     event.RequestPath,
-				"streaming": fmt.Sprintf("%t", event.Streaming),
-				"enclave":   event.Enclave,
-			},
+			Attributes:       attributes,
 		})
 	}
 

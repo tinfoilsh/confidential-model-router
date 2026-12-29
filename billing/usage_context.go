@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	usagereporting "github.com/tinfoilsh/usage-reporting-go"
 )
 
@@ -20,6 +21,28 @@ const (
 )
 
 type customerRequestsKey struct{}
+type clientRequestIDKey struct{}
+
+// The caller's ID is only for reconciliation. Billing and tool sessions
+// retain their own identities even when callers reuse a value.
+func WithClientRequestID(ctx context.Context, values []string) (context.Context, bool) {
+	if len(values) == 0 {
+		return ctx, true
+	}
+	if len(values) != 1 || len(values[0]) != len(uuid.Nil.String()) {
+		return ctx, false
+	}
+	id, err := uuid.Parse(values[0])
+	if err != nil || id == uuid.Nil {
+		return ctx, false
+	}
+	return context.WithValue(ctx, clientRequestIDKey{}, id.String()), true
+}
+
+func ClientRequestID(ctx context.Context) string {
+	id, _ := ctx.Value(clientRequestIDKey{}).(string)
+	return id
+}
 
 // CustomerRequestCount returns how many customer requests a response to a
 // request with header h bills. A request without a usage context bills one.

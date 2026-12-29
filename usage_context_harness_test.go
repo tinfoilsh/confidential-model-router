@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -20,6 +21,95 @@ import (
 )
 
 const usageContextTestKey = "tk_test"
+const testClientRequestID = "3cde95a7-bd30-476e-a981-45ba6629dd82"
+
+func TestClientRequestIDSurvivesStreamCancellation(t *testing.T) {
+	const frame = `data: {"choices":[{"index":0,"delta":{"content":"partial"}}],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}`
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	reports := make(chan usagereporting.Batch, 1)
+	em, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == usagereporting.IngestionPath {
+			var batch usagereporting.Batch
+			if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+				t.Error(err)
+			}
+			reports <- batch
+			return
+		}
+		io.WriteString(w, `{"rate_limit":{"decision":"allowed","retry_after_seconds":0}}`)
+	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Request-Id", "engine-id")
+		io.WriteString(w, frame+"\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-ctx.Done():
+			t.Error("model request was not canceled")
+		}
+	}), "", false)
+	defer manager.EnableBillingForTest(em)()
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	client, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	req, err := http.NewRequestWithContext(client, http.MethodPost, server.URL+"/v1/chat/completions", strings.NewReader(`{"model":"gpt-oss-120b","messages":[],"stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+usageContextTestKey)
+	req.Header.Set(manager.ClientRequestIDHeader, testClientRequestID)
+	req.Header.Set(manager.UsageMetricsRequestHeader, "true")
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	line, err := bufio.NewReader(resp.Body).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != frame {
+		t.Fatalf("first frame: %q, %v", line, err)
+	}
+	disconnect()
+	select {
+	case batch := <-reports:
+		if len(batch.Events) != 1 {
+			t.Fatalf("got %d events", len(batch.Events))
+		}
+		event := batch.Events[0]
+		if event.RequestID != "engine-id" || event.Attributes["client_request_id"] != testClientRequestID {
+			t.Fatalf("request IDs: %q, %q", event.RequestID, event.Attributes["client_request_id"])
+		}
+		meters := map[string]int64{}
+		for _, m := range event.Meters {
+			meters[m.Name] = m.Quantity
+		}
+		if meters[usagereporting.MeterInputTokens] != 9 || meters[usagereporting.MeterOutputTokens] != 2 {
+			t.Fatalf("partial usage: %v", meters)
+		}
+	case <-ctx.Done():
+		t.Fatal("no usage report after disconnect")
+	}
+}
+
+func TestRejectInvalidClientRequestID(t *testing.T) {
+	unexpected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected dispatch to %s", r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	_, handler := newAdmissionHarness(t, unexpected, unexpected, "", false)
+	for _, values := range [][]string{{""}, {"invalid"}, {"00000000-0000-0000-0000-000000000000"}, {testClientRequestID, testClientRequestID}} {
+		req := admissionRequest("/v1/chat/completions", `{"model":"gpt-oss-120b","messages":[]}`, usageContextTestKey)
+		for _, value := range values {
+			req.Header.Add("X-Tinfoil-Client-Request-Id", value)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), manager.ClientRequestIDHeader) {
+			t.Errorf("%q: HTTP %d: %s", values, rec.Code, rec.Body.String())
+		}
+	}
+}
 
 // harnessUsageContext signs the usage context the chat harness attaches to
 // each of a run's model calls.
@@ -57,12 +147,13 @@ func TestUsageContextSetsCustomerRequests(t *testing.T) {
 		{"tool loop streaming", `{"model":"gpt-oss-120b","messages":[{"role":"user","content":"hi"}],"web_search_options":{},"stream":true}`},
 	} {
 		for _, tc := range []struct {
-			name    string
-			usage   func(t *testing.T, secret string) http.Header
-			want    int64
-			refused bool
+			name     string
+			usage    func(t *testing.T, secret string) http.Header
+			want     int64
+			clientID string
+			refused  bool
 		}{
-			{name: "no usage context", usage: func(*testing.T, string) http.Header { return nil }, want: 1},
+			{name: "no usage context", usage: func(*testing.T, string) http.Header { return nil }, want: 1, clientID: testClientRequestID},
 			{name: "harness turn already billed", usage: func(t *testing.T, secret string) http.Header { return harnessUsageContext(t, false, secret) }, want: 0},
 			{name: "harness turn billed", usage: func(t *testing.T, secret string) http.Header { return harnessUsageContext(t, true, secret) }, want: 1},
 			{name: "forged usage context", usage: func(t *testing.T, _ string) http.Header { return harnessUsageContext(t, false, "forged-secret") }, refused: true},
@@ -89,6 +180,9 @@ func TestUsageContextSetsCustomerRequests(t *testing.T) {
 						w.WriteHeader(http.StatusNotFound)
 					}
 				}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Values(manager.ClientRequestIDHeader) != nil {
+						t.Error("client request ID forwarded upstream")
+					}
 					if r.URL.Path == "/mcp" {
 						mcpHandler.ServeHTTP(w, r)
 						return
@@ -111,6 +205,9 @@ func TestUsageContextSetsCustomerRequests(t *testing.T) {
 				stopBilling := manager.EnableBillingForTest(em)
 
 				r := admissionRequest("/v1/chat/completions", route.body, usageContextTestKey)
+				if tc.clientID != "" {
+					r.Header.Set(manager.ClientRequestIDHeader, strings.ToUpper(tc.clientID))
+				}
 				for key, values := range tc.usage(t, em.UsageContextSecret()) {
 					r.Header[key] = values
 				}
@@ -137,6 +234,10 @@ func TestUsageContextSetsCustomerRequests(t *testing.T) {
 					t.Fatalf("billing events = %d, want 1: %+v", len(events), events)
 				}
 				event := events[0]
+				id, present := event.Attributes["client_request_id"]
+				if present != (tc.clientID != "") || id != tc.clientID {
+					t.Errorf("client request ID: %q, present=%t", id, present)
+				}
 				if event.CustomerRequests != tc.want || event.APIKey != usageContextTestKey {
 					t.Fatalf("customer requests = %d for %q, want %d", event.CustomerRequests, event.APIKey, tc.want)
 				}

@@ -561,6 +561,12 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		r.Header.Del(manager.PriorityRequestHeader)
 		allowedTools := r.Header.Values(manager.AllowedToolsRequestHeader)
 		r.Header.Del(manager.AllowedToolsRequestHeader)
+		ctx, valid := billing.WithClientRequestID(r.Context(), r.Header.Values(manager.ClientRequestIDHeader))
+		if !valid {
+			writeError(w, manager.ErrInvalidRequest.WithMessage(manager.ErrMsgInvalidClientRequestID))
+			return
+		}
+		r.Header.Del(manager.ClientRequestIDHeader)
 
 		var modelName string
 		var err error
@@ -587,7 +593,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			writeError(w, manager.ErrInvalidRequest.WithMessage(manager.ErrMsgInvalidUsageContext, err))
 			return
 		}
-		r = r.WithContext(billing.WithCustomerRequests(r.Context(), customerRequests))
+		r = r.WithContext(billing.WithCustomerRequests(ctx, customerRequests))
 		var callerContext *routeContext
 		resolveCaller := func(modelName string) (manager.Caller, error) {
 			if callerContext == nil {
