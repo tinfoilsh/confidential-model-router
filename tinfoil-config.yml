@@ -4,7 +4,7 @@ cpus: 8
 
 containers:
   - name: "proxy"
-    image: "ghcr.io/tinfoilsh/confidential-model-router@sha256:0000000000000000000000000000000000000000000000000000000000000000" # placeholder - populated during release
+    image: "ghcr.io/tinfoilsh/confidential-model-router@sha256:e6008ab4244ecda60bc95031d63e33883463a7b8fa2b76f1b8e5707a627727b7" # v0.0.198
     restart: always
     networks: [web]
     env:
