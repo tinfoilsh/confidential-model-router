@@ -8,13 +8,68 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tinfoilsh/confidential-model-router/manager"
 )
+
+func TestRouterRejectsDisallowedToolsBeforeDispatch(t *testing.T) {
+	unexpected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected dispatch to %s", r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	_, handler := newAdmissionHarness(t, unexpected, unexpected, "", false)
+	for _, tc := range []struct {
+		path, body string
+		values     []string
+	}{
+		{"/v1/chat/completions", `{"model":"gpt-oss-120b","web_search_options":{},"stream":true}`, []string{"none"}},
+		{"/v1/responses", `{"model":"gpt-oss-120b","tools":[{"type":"function","name":"local"},{"type":"web_search"}]}`, []string{"none"}},
+		{"/v1/chat/completions", `{"model":"websearch"}`, []string{"none"}},
+		{"/v1/responses/input_tokens", `{"model":"websearch","input":"hi"}`, []string{"none"}},
+		{"/v1/chat/completions", `{"model":"gpt-oss-120b"}`, []string{""}},
+		{"/v1/chat/completions", `{"model":"gpt-oss-120b"}`, []string{"unknown"}},
+		{"/v1/chat/completions", `{"model":"gpt-oss-120b"}`, []string{"none,web_search"}},
+		{"/v1/chat/completions", `{"model":"gpt-oss-120b"}`, []string{"none", "web_search"}},
+	} {
+		req := admissionRequest(tc.path, tc.body, "tk_test")
+		for _, value := range tc.values {
+			req.Header.Add(manager.AllowedToolsRequestHeader, value)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "X-Tinfoil-Allowed-Tools") {
+			t.Errorf("%s %q: HTTP %d: %s", tc.path, tc.values, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestNoBuiltInToolsAllowsClientFunctions(t *testing.T) {
+	_, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"rate_limit":{"decision":"allowed","retry_after_seconds":0}}`)
+	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if names := webSearchTestToolNames(body["tools"]); len(names) != 1 || names[0] != "web_search" {
+			t.Errorf("client functions = %v", names)
+		}
+		io.WriteString(w, `{"id":"client-function"}`)
+	}), "", false)
+	req := admissionRequest("/v1/responses", `{"model":"gpt-oss-120b","input":"hi","tools":[{"type":"function","name":"web_search"}]}`, "tk_test")
+	req.Header.Set(manager.AllowedToolsRequestHeader, "none")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "client-function") {
+		t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+}
 
 const (
 	webSearchTestSearchTool  = "router_search"
@@ -63,6 +118,9 @@ func TestRouterExternalWebAccess(t *testing.T) {
 				_, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					io.WriteString(w, `{"rate_limit":{"decision":"allowed","retry_after_seconds":0}}`)
 				}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Header.Values(manager.AllowedToolsRequestHeader) != nil {
+						t.Error("router policy forwarded upstream")
+					}
 					if r.URL.Path == "/mcp" {
 						mcpHandler.ServeHTTP(w, r)
 						return
@@ -86,7 +144,11 @@ func TestRouterExternalWebAccess(t *testing.T) {
 					t.Fatal(err)
 				}
 				rec := httptest.NewRecorder()
-				handler.ServeHTTP(rec, admissionRequest(path, string(encoded), "tk_test"))
+				req := admissionRequest(path, string(encoded), "tk_test")
+				if tc.disabled {
+					req.Header.Set(manager.AllowedToolsRequestHeader, "web_search")
+				}
+				handler.ServeHTTP(rec, req)
 				if rec.Code != http.StatusOK {
 					t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
 				}

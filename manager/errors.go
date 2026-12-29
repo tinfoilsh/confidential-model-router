@@ -64,6 +64,8 @@ const (
 
 	ErrMsgInvalidMaxTokensHeader       = "Invalid " + MaxOutputTokensRequestHeader + " header: must be a single positive integer."
 	ErrMsgInvalidCompletionCountHeader = "Invalid " + CompletionCountRequestHeader + " header: must be a single positive integer."
+	ErrMsgInvalidAllowedToolsHeader    = "Invalid " + AllowedToolsRequestHeader + " header: expected 'none' or a comma-separated list of supported built-in tools."
+	ErrMsgToolNotAllowed               = "The built-in tool '%s' is not allowed by the " + AllowedToolsRequestHeader + " header."
 
 	ErrMsgInvalidUsageContext = "Invalid usage context: %v."
 )
