@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/tinfoilsh/confidential-model-router/billing"
 	"github.com/tinfoilsh/confidential-model-router/manager"
 	"github.com/tinfoilsh/confidential-model-router/tokencount"
 	"github.com/tinfoilsh/confidential-model-router/toolruntime/citations"
@@ -27,6 +28,30 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestToolSessionClientIDIsIndependentOfBillingIdentity(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "/v1/responses", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID := uuid.NewString()
+	ctx, ok := billing.WithClientRequestID(req.Context(), []string{clientID})
+	if !ok {
+		t.Fatal("valid client ID rejected")
+	}
+	req = req.WithContext(ctx)
+	first, second := newToolSessionRequestID(req), newToolSessionRequestID(req)
+	if first == second {
+		t.Fatal("client ID reuse collapsed two tool sessions")
+	}
+	for _, session := range []string{first, second} {
+		headers, usage := toolSessionHeaders(req, session, "gpt-oss-120b", nil, safetyOptIns{})
+		if usage.RootRequestID != "client:"+clientID || usage.ContextID != session ||
+			headers.Get("X-Tinfoil-Tool-Request-Id") != session || session == clientID || !usage.BillCustomerRequest {
+			t.Fatalf("wrong tool session identity: %+v", usage)
+		}
+	}
 }
 
 func TestReplaceRouterOwnedResponsesTools(t *testing.T) {
