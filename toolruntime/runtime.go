@@ -222,6 +222,10 @@ func Handle(w http.ResponseWriter, r *http.Request, em *manager.EnclaveManager, 
 // Session setup
 // ---------------------------------------------------------------------------
 
+// Plain UUID roots are server-generated session IDs. Only marked roots
+// identify a client request in downstream usage reports.
+const clientRootPrefix = "client:"
+
 // newToolSessionRequestID returns the per-session ID used as the outbound
 // X-Tinfoil-Tool-Request-Id header and as the ContextID / RootRequestID
 // inside the signed usage-context.
@@ -282,9 +286,13 @@ func toolSessionHeaders(r *http.Request, requestID, modelName string, body map[s
 	if auth := r.Header.Get("Authorization"); auth != "" {
 		headers.Set("Authorization", auth)
 	}
+	root := requestID
+	if id := billing.ClientRequestID(r.Context()); id != "" {
+		root = clientRootPrefix + id
+	}
 	return headers, usagereporting.Context{
 		ContextID:           requestID,
-		RootRequestID:       requestID,
+		RootRequestID:       root,
 		ParentService:       usagereporting.ServiceRouter,
 		Depth:               1,
 		BillCustomerRequest: true,

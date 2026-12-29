@@ -162,6 +162,7 @@ func TestUsageContextSetsCustomerRequests(t *testing.T) {
 				var admissions, models atomic.Int64
 				var mu sync.Mutex
 				var events []usagereporting.Event
+				var toolHeaders http.Header
 				em, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch r.URL.Path {
 					case routeContextPath:
@@ -184,6 +185,9 @@ func TestUsageContextSetsCustomerRequests(t *testing.T) {
 						t.Error("client request ID forwarded upstream")
 					}
 					if r.URL.Path == "/mcp" {
+						mu.Lock()
+						toolHeaders = r.Header.Clone()
+						mu.Unlock()
 						mcpHandler.ServeHTTP(w, r)
 						return
 					}
@@ -237,6 +241,19 @@ func TestUsageContextSetsCustomerRequests(t *testing.T) {
 				id, present := event.Attributes["client_request_id"]
 				if present != (tc.clientID != "") || id != tc.clientID {
 					t.Errorf("client request ID: %q, present=%t", id, present)
+				}
+				if strings.Contains(route.body, "web_search_options") {
+					usage, signed, err := usagereporting.FromHeaders(toolHeaders, em.UsageContextSecret(), time.Now(), time.Minute)
+					if err != nil || !signed || !usagereporting.VerifyAPIKeyHash(usageContextTestKey, usage.APIKeyHash) {
+						t.Fatalf("invalid tool usage context: signed=%t err=%v", signed, err)
+					}
+					wantRoot := usage.ContextID
+					if present {
+						wantRoot = "client:" + id
+					}
+					if usage.RootRequestID != wantRoot {
+						t.Errorf("tool root = %q, want %q", usage.RootRequestID, wantRoot)
+					}
 				}
 				if event.CustomerRequests != tc.want || event.APIKey != usageContextTestKey {
 					t.Fatalf("customer requests = %d for %q, want %d", event.CustomerRequests, event.APIKey, tc.want)
