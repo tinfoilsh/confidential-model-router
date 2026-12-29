@@ -101,7 +101,7 @@ func TestRejectInvalidClientRequestID(t *testing.T) {
 	for _, values := range [][]string{{""}, {"invalid"}, {"00000000-0000-0000-0000-000000000000"}, {testClientRequestID, testClientRequestID}} {
 		req := admissionRequest("/v1/chat/completions", `{"model":"gpt-oss-120b","messages":[]}`, usageContextTestKey)
 		for _, value := range values {
-			req.Header.Add("X-Tinfoil-Client-Request-Id", value)
+			req.Header.Add(manager.ClientRequestIDHeader, value)
 		}
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)

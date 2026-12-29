@@ -559,7 +559,11 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 
 		// Only the router assigns a priority; drop the caller's own header.
 		r.Header.Del(manager.PriorityRequestHeader)
-		allowedTools := r.Header.Values(manager.AllowedToolsRequestHeader)
+		allowedTools, apiErr := toolruntime.ParseAllowedTools(r.Header.Values(manager.AllowedToolsRequestHeader))
+		if apiErr != nil {
+			writeError(w, apiErr)
+			return
+		}
 		r.Header.Del(manager.AllowedToolsRequestHeader)
 		ctx, valid := billing.WithClientRequestID(r.Context(), r.Header.Values(manager.ClientRequestIDHeader))
 		if !valid {
@@ -637,7 +641,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 			}
 		}()
 		admit := func(activeProfiles []toolruntime.Profile) bool {
-			if apiErr := toolruntime.CheckAllowedTools(allowedTools, modelName, activeProfiles); apiErr != nil {
+			if apiErr := allowedTools.CheckAllowedTools(modelName, activeProfiles); apiErr != nil {
 				writeError(w, apiErr)
 				return false
 			}
@@ -678,7 +682,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 
 		if isInputTokensPath(r.URL.Path) {
 			dispatch := func(ctx context.Context, modelName, path string, body []byte, headers http.Header) (*http.Response, error) {
-				if apiErr := toolruntime.CheckAllowedTools(allowedTools, modelName, nil); apiErr != nil {
+				if apiErr := allowedTools.CheckAllowedTools(modelName, nil); apiErr != nil {
 					return nil, apiErr
 				}
 				if _, found := em.GetModel(modelName); !found {

@@ -33,7 +33,7 @@ func TestRouterRejectsDisallowedToolsBeforeDispatch(t *testing.T) {
 		{"/v1/chat/completions", `{"model":"websearch"}`, []string{"none"}},
 		{"/v1/responses/input_tokens", `{"model":"websearch","input":"hi"}`, []string{"none"}},
 		{"/v1/chat/completions", `{"model":"gpt-oss-120b"}`, []string{""}},
-		{"/v1/chat/completions", `{"model":"gpt-oss-120b"}`, []string{"unknown"}},
+		{"/v1/chat/completions", `{"model":"unknown-model"}`, []string{"unknown"}},
 		{"/v1/chat/completions", `{"model":"gpt-oss-120b"}`, []string{"none,web_search"}},
 		{"/v1/chat/completions", `{"model":"gpt-oss-120b"}`, []string{"none", "web_search"}},
 	} {
