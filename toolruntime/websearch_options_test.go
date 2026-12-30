@@ -348,6 +348,9 @@ func TestApplyWebSearchOptionsToToolCall_DispatchesPerTool(t *testing.T) {
 	if searchArgs["max_results"] != searchContextResultsMedium {
 		t.Errorf("search max_results = %v", searchArgs["max_results"])
 	}
+	if searchArgs["max_content_chars"] != searchContextCharsMedium {
+		t.Errorf("medium search max_content_chars = %v, want %d", searchArgs["max_content_chars"], searchContextCharsMedium)
+	}
 
 	fetchArgs := map[string]any{"urls": []any{"https://example.com/"}}
 	applyWebSearchOptionsToToolCall("fetch", fetchArgs, opts)

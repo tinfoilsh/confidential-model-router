@@ -20,7 +20,7 @@ const (
 	searchContextResultsHigh   = 30
 
 	searchContextCharsLow    = 500
-	searchContextCharsMedium = 700
+	searchContextCharsMedium = 1500
 	searchContextCharsHigh   = 2000
 
 	contentModeHighlights = "highlights"
