@@ -91,6 +91,27 @@ func formatPlanAllowanceMessage(denial planAllowanceDenial, retrySeconds int, no
 	return fmt.Sprintf("%s %s reached.%s Check usage in Billing.", plan, window, resetClause)
 }
 
+func parseSubscriptionDenial(status int, body io.Reader) (*manager.APIError, bool) {
+	var envelope manager.ErrorEnvelope
+	if json.NewDecoder(body).Decode(&envelope) != nil || envelope.Error.Message == "" || envelope.Error.Type == "" {
+		return nil, false
+	}
+	var code, param string
+	if envelope.Error.Code != nil {
+		code = *envelope.Error.Code
+	}
+	if envelope.Error.Param != nil {
+		param = *envelope.Error.Param
+	}
+	return &manager.APIError{
+		Status:  status,
+		Type:    envelope.Error.Type,
+		Code:    code,
+		Param:   param,
+		Message: envelope.Error.Message,
+	}, true
+}
+
 // A Max bearer is not a model credential. The control plane replaces it with
 // one while the subscriber is under every usage limit, so the answer is never
 // cached or reused.
@@ -124,7 +145,11 @@ func (c *routeContextClient) admitAgent(ctx context.Context, headers http.Header
 		}
 		return ctx, nil, denial
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest:
-		return ctx, nil, &routeContextError{apiError: manager.ErrInvalidRequest.WithStatus(resp.StatusCode).WithMessage("Subscription access is unavailable for this request.")}
+		apiErr, ok := parseSubscriptionDenial(resp.StatusCode, io.LimitReader(resp.Body, routeContextResponseLimit))
+		if !ok {
+			return ctx, nil, fail()
+		}
+		return ctx, nil, &routeContextError{apiError: apiErr}
 	case http.StatusOK:
 		var grant subscription.Grant
 		if json.NewDecoder(io.LimitReader(resp.Body, routeContextResponseLimit)).Decode(&grant) != nil || grant.Token == "" {

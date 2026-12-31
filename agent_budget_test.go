@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tinfoilsh/confidential-model-router/manager"
 	"github.com/tinfoilsh/confidential-model-router/subscription"
 	usagereporting "github.com/tinfoilsh/usage-reporting-go"
 )
@@ -149,5 +151,96 @@ func TestAgentBudgetExchangesCredentialOrRefuses(t *testing.T) {
 		if status == http.StatusInternalServerError && w.Code != http.StatusServiceUnavailable {
 			t.Fatalf("unavailable admission returned HTTP %d", w.Code)
 		}
+	}
+}
+
+func TestAgentBudgetRelaysAuthAndEntitlementErrors(t *testing.T) {
+	old := *usageReporterSecret
+	*usageReporterSecret = "test-secret"
+	t.Cleanup(func() { *usageReporterSecret = old })
+
+	cases := []struct {
+		name        string
+		status      int
+		upstream    string
+		wantStatus  int
+		wantType    string
+		wantCode    string
+		wantMessage string
+	}{
+		{
+			name:        "expired access token preserves token_expired",
+			status:      http.StatusUnauthorized,
+			upstream:    `{"error":{"message":"Access token expired. Refresh your session and retry.","type":"authentication_error","code":"token_expired"}}`,
+			wantStatus:  http.StatusUnauthorized,
+			wantType:    manager.ErrTypeAuthentication,
+			wantCode:    "token_expired",
+			wantMessage: "Access token expired. Refresh your session and retry.",
+		},
+		{
+			name:        "bad request relays structured error",
+			status:      http.StatusBadRequest,
+			upstream:    `{"error":{"message":"Invalid subscription token payload.","type":"invalid_request_error","code":"invalid_token"}}`,
+			wantStatus:  http.StatusBadRequest,
+			wantType:    manager.ErrTypeInvalidRequest,
+			wantCode:    "invalid_token",
+			wantMessage: "Invalid subscription token payload.",
+		},
+		{
+			name:        "structured forbidden response relays subscription denial",
+			status:      http.StatusForbidden,
+			upstream:    `{"error":{"message":"Subscription access is unavailable for this request.","type":"invalid_request_error"}}`,
+			wantStatus:  http.StatusForbidden,
+			wantType:    manager.ErrTypeInvalidRequest,
+			wantMessage: "Subscription access is unavailable for this request.",
+		},
+		{
+			name:        "unstructured 4xx fails as retryable 503",
+			status:      http.StatusUnauthorized,
+			upstream:    "",
+			wantStatus:  http.StatusServiceUnavailable,
+			wantType:    manager.ErrTypeServer,
+			wantMessage: "Could not check subscription usage. Please retry.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.upstream != "" {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.upstream)
+			}))
+			t.Cleanup(server.Close)
+
+			client := newRouteContextClient(server.URL)
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			req.Header.Set("Authorization", "Bearer client")
+			w := httptest.NewRecorder()
+			_, _, denial := client.admitAgent(req.Context(), req.Header)
+			if denial == nil {
+				t.Fatal("expected admission denial")
+			}
+			denial.write(w)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", w.Code, tc.wantStatus)
+			}
+			var envelope manager.ErrorEnvelope
+			if err := json.NewDecoder(w.Body).Decode(&envelope); err != nil {
+				t.Fatalf("decode error body: %v", err)
+			}
+			if envelope.Error.Message != tc.wantMessage || envelope.Error.Type != tc.wantType {
+				t.Fatalf("got %+v, want message=%q type=%q", envelope.Error, tc.wantMessage, tc.wantType)
+			}
+			var gotCode string
+			if envelope.Error.Code != nil {
+				gotCode = *envelope.Error.Code
+			}
+			if gotCode != tc.wantCode {
+				t.Fatalf("code = %q, want %q", gotCode, tc.wantCode)
+			}
+		})
 	}
 }
