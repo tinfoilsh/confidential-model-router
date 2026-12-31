@@ -176,6 +176,14 @@ func TestAgentBudgetRelaysAuthAndEntitlementErrors(t *testing.T) {
 			wantMessage: "Access token expired. Refresh your session and retry.",
 		},
 		{
+			name:        "bad request relays structured error",
+			status:      http.StatusBadRequest,
+			upstream:    `{"error":{"message":"Invalid subscription token payload.","type":"invalid_request_error","code":"invalid_token"}}`,
+			wantType:    manager.ErrTypeInvalidRequest,
+			wantCode:    "invalid_token",
+			wantMessage: "Invalid subscription token payload.",
+		},
+		{
 			name:        "empty forbidden response falls back to subscription unavailable",
 			status:      http.StatusForbidden,
 			upstream:    "",
