@@ -163,6 +163,7 @@ func TestAgentBudgetRelaysAuthAndEntitlementErrors(t *testing.T) {
 		name        string
 		status      int
 		upstream    string
+		wantStatus  int
 		wantType    string
 		wantCode    string
 		wantMessage string
@@ -171,6 +172,7 @@ func TestAgentBudgetRelaysAuthAndEntitlementErrors(t *testing.T) {
 			name:        "expired access token preserves token_expired",
 			status:      http.StatusUnauthorized,
 			upstream:    `{"error":{"message":"Access token expired. Refresh your session and retry.","type":"authentication_error","code":"token_expired"}}`,
+			wantStatus:  http.StatusUnauthorized,
 			wantType:    manager.ErrTypeAuthentication,
 			wantCode:    "token_expired",
 			wantMessage: "Access token expired. Refresh your session and retry.",
@@ -179,16 +181,26 @@ func TestAgentBudgetRelaysAuthAndEntitlementErrors(t *testing.T) {
 			name:        "bad request relays structured error",
 			status:      http.StatusBadRequest,
 			upstream:    `{"error":{"message":"Invalid subscription token payload.","type":"invalid_request_error","code":"invalid_token"}}`,
+			wantStatus:  http.StatusBadRequest,
 			wantType:    manager.ErrTypeInvalidRequest,
 			wantCode:    "invalid_token",
 			wantMessage: "Invalid subscription token payload.",
 		},
 		{
-			name:        "empty forbidden response falls back to subscription unavailable",
+			name:        "structured forbidden response relays subscription denial",
 			status:      http.StatusForbidden,
-			upstream:    "",
+			upstream:    `{"error":{"message":"Subscription access is unavailable for this request.","type":"invalid_request_error"}}`,
+			wantStatus:  http.StatusForbidden,
 			wantType:    manager.ErrTypeInvalidRequest,
 			wantMessage: "Subscription access is unavailable for this request.",
+		},
+		{
+			name:        "unstructured 4xx fails as retryable 503",
+			status:      http.StatusUnauthorized,
+			upstream:    "",
+			wantStatus:  http.StatusServiceUnavailable,
+			wantType:    manager.ErrTypeServer,
+			wantMessage: "Could not check subscription usage. Please retry.",
 		},
 	}
 
@@ -212,8 +224,8 @@ func TestAgentBudgetRelaysAuthAndEntitlementErrors(t *testing.T) {
 				t.Fatal("expected admission denial")
 			}
 			denial.write(w)
-			if w.Code != tc.status {
-				t.Fatalf("status = %d, want %d", w.Code, tc.status)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", w.Code, tc.wantStatus)
 			}
 			var envelope manager.ErrorEnvelope
 			if err := json.NewDecoder(w.Body).Decode(&envelope); err != nil {

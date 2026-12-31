@@ -16,12 +16,11 @@ import (
 )
 
 const (
-	resetTimestampLayout               = "2006-01-02 15:04 UTC"
-	resetRelativeMax                   = 24 * time.Hour
-	hoursPerDay                        = 24
-	minutesPerHour                     = 60
-	defaultPlanLabel                   = "Tinfoil subscription"
-	defaultSubscriptionUnavailableText = "Subscription access is unavailable for this request."
+	resetTimestampLayout = "2006-01-02 15:04 UTC"
+	resetRelativeMax     = 24 * time.Hour
+	hoursPerDay          = 24
+	minutesPerHour       = 60
+	defaultPlanLabel     = "Tinfoil subscription"
 )
 
 type planAllowanceDenial struct {
@@ -92,29 +91,25 @@ func formatPlanAllowanceMessage(denial planAllowanceDenial, retrySeconds int, no
 	return fmt.Sprintf("%s %s reached.%s Check usage in Billing.", plan, window, resetClause)
 }
 
-func parseSubscriptionDenial(status int, body io.Reader) *manager.APIError {
+func parseSubscriptionDenial(status int, body io.Reader) (*manager.APIError, bool) {
 	var envelope manager.ErrorEnvelope
-	if json.NewDecoder(body).Decode(&envelope) == nil && envelope.Error.Message != "" {
-		errType := envelope.Error.Type
-		if errType == "" {
-			errType = manager.ErrTypeInvalidRequest
-		}
-		var code, param string
-		if envelope.Error.Code != nil {
-			code = *envelope.Error.Code
-		}
-		if envelope.Error.Param != nil {
-			param = *envelope.Error.Param
-		}
-		return &manager.APIError{
-			Status:  status,
-			Type:    errType,
-			Code:    code,
-			Param:   param,
-			Message: envelope.Error.Message,
-		}
+	if json.NewDecoder(body).Decode(&envelope) != nil || envelope.Error.Message == "" || envelope.Error.Type == "" {
+		return nil, false
 	}
-	return manager.ErrInvalidRequest.WithStatus(status).WithMessage(defaultSubscriptionUnavailableText)
+	var code, param string
+	if envelope.Error.Code != nil {
+		code = *envelope.Error.Code
+	}
+	if envelope.Error.Param != nil {
+		param = *envelope.Error.Param
+	}
+	return &manager.APIError{
+		Status:  status,
+		Type:    envelope.Error.Type,
+		Code:    code,
+		Param:   param,
+		Message: envelope.Error.Message,
+	}, true
 }
 
 // A Max bearer is not a model credential. The control plane replaces it with
@@ -150,7 +145,11 @@ func (c *routeContextClient) admitAgent(ctx context.Context, headers http.Header
 		}
 		return ctx, nil, denial
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest:
-		return ctx, nil, &routeContextError{apiError: parseSubscriptionDenial(resp.StatusCode, io.LimitReader(resp.Body, routeContextResponseLimit))}
+		apiErr, ok := parseSubscriptionDenial(resp.StatusCode, io.LimitReader(resp.Body, routeContextResponseLimit))
+		if !ok {
+			return ctx, nil, fail()
+		}
+		return ctx, nil, &routeContextError{apiError: apiErr}
 	case http.StatusOK:
 		var grant subscription.Grant
 		if json.NewDecoder(io.LimitReader(resp.Body, routeContextResponseLimit)).Decode(&grant) != nil || grant.Token == "" {
