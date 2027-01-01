@@ -23,6 +23,29 @@ func TestAdmissionRefusesPlaintextToRemoteHosts(t *testing.T) {
 	if resp, err := client.Admit(t.Context(), "test-token"); err == nil || resp != nil {
 		t.Fatal("expected a plaintext admission error")
 	}
+	if resp, err := client.AdmitTokenize(t.Context(), "test-token"); err == nil || resp != nil {
+		t.Fatal("expected a plaintext tokenize admission error")
+	}
+}
+
+func TestAdmitTokenizeSignsTokenizeFlag(t *testing.T) {
+	client := Client{BaseURL: "https://example.invalid", ReporterID: "router", Secret: "test-only"}
+	client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		id, ts, nonce, sig, headerErr := usagereporting.HeaderValues(r.Header)
+		if err != nil || headerErr != nil || id != client.ReporterID || r.Method != http.MethodPost ||
+			r.URL.Path != AdmitPath || !usagereporting.VerifyBatch(r.Method, r.URL.Path, id, ts, nonce, body, client.Secret, sig) ||
+			string(body) != `{"token":"test-token","tokenize":true}` {
+			t.Fatalf("unexpected signed tokenize admission: path=%s body=%s", r.URL.Path, string(body))
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	resp, err := client.AdmitTokenize(t.Context(), "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
 }
 
 func TestLeaseLifetime(t *testing.T) {
