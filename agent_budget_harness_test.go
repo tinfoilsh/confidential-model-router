@@ -30,12 +30,19 @@ func TestAgentInputTokensExchangesBeforeTokenizing(t *testing.T) {
 		if r.URL.Path != agentAdmissionPath {
 			t.Errorf("unexpected lookup %s", r.URL.Path)
 		}
+		var payload struct {
+			Token    string `json:"token"`
+			Tokenize bool   `json:"tokenize"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || !payload.Tokenize || payload.Token == "" {
+			t.Errorf("expected tokenize admission payload, got %+v (err=%v)", payload, err)
+		}
 		if exhausted.Load() {
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
-		io.WriteString(w, `{"token":"model-credential","lease_id":"tokenizer"}`)
+		io.WriteString(w, `{"token":"model-credential"}`)
 	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.URL.Path != tokenizePath || r.Header.Get("Authorization") != "Bearer model-credential" {
@@ -55,7 +62,7 @@ func TestAgentInputTokensExchangesBeforeTokenizing(t *testing.T) {
 		}
 	}
 	exhausted.Store(true)
-	if rec := count(chatInputTokensPath); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "60" || calls.Load() != 2 || releases.Load() != 2 {
+	if rec := count(chatInputTokensPath); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "60" || calls.Load() != 2 || releases.Load() != 0 {
 		t.Fatalf("denial: %d %v, tokenizer calls: %d", rec.Code, rec.Header(), calls.Load())
 	}
 }

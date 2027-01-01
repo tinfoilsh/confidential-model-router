@@ -116,6 +116,14 @@ func parseSubscriptionDenial(status int, body io.Reader) (*manager.APIError, boo
 // one while the subscriber is under every usage limit, so the answer is never
 // cached or reused.
 func (c *routeContextClient) admitAgent(ctx context.Context, headers http.Header) (context.Context, func(), *routeContextError) {
+	return c.exchangeAgentToken(ctx, headers, false)
+}
+
+func (c *routeContextClient) admitAgentTokenize(ctx context.Context, headers http.Header) (context.Context, func(), *routeContextError) {
+	return c.exchangeAgentToken(ctx, headers, true)
+}
+
+func (c *routeContextClient) exchangeAgentToken(ctx context.Context, headers http.Header, tokenize bool) (context.Context, func(), *routeContextError) {
 	fail := func() *routeContextError {
 		return &routeContextError{apiError: manager.ErrServer.WithStatus(http.StatusServiceUnavailable).WithMessage("Could not check subscription usage. Please retry.")}
 	}
@@ -126,7 +134,16 @@ func (c *routeContextClient) admitAgent(ctx context.Context, headers http.Header
 		BaseURL: strings.TrimSuffix(c.endpoint, routeContextPath), Transport: c.httpClient.Transport,
 		ReporterID: *usageReporterID, Secret: *usageReporterSecret,
 	}
-	resp, err := client.Admit(ctx, manager.BearerToken(headers.Get("Authorization")))
+	bearer := manager.BearerToken(headers.Get("Authorization"))
+	var (
+		resp *http.Response
+		err  error
+	)
+	if tokenize {
+		resp, err = client.AdmitTokenize(ctx, bearer)
+	} else {
+		resp, err = client.Admit(ctx, bearer)
+	}
 	if err != nil {
 		return ctx, nil, fail()
 	}

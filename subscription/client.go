@@ -76,6 +76,15 @@ func (c Client) Admit(ctx context.Context, token string) (*http.Response, error)
 	}{token, true})
 }
 
+// AdmitTokenize exchanges a subscription bearer for a short-lived tokenizer
+// credential without claiming an inference slot or incrementing RPM.
+func (c Client) AdmitTokenize(ctx context.Context, token string) (*http.Response, error) {
+	return c.post(ctx, AdmitPath, struct {
+		Token    string `json:"token"`
+		Tokenize bool   `json:"tokenize"`
+	}{token, true})
+}
+
 func (c Client) update(ctx context.Context, path, id string) (int, error) {
 	resp, err := c.post(ctx, path, struct {
 		ID string `json:"lease_id"`

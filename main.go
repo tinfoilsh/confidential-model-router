@@ -689,7 +689,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					return nil, manager.ErrModelNotFound.WithMessage(manager.ErrMsgModelNotFound, modelName)
 				}
 				if accessTokenClaims(apiKey).includedAgentPlan() {
-					held, finish, err := routeContextClient.admitAgent(ctx, headers)
+					held, finish, err := routeContextClient.admitAgentTokenize(ctx, headers)
 					if err != nil {
 						return nil, err
 					}
