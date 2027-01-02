@@ -134,7 +134,7 @@ func writeRequestBodyError(w http.ResponseWriter, err error) {
 		writeError(w, &manager.ErrBodyTooLarge)
 		return
 	}
-	log.WithError(err).Warn("failed to read request body")
+	log.WithField("error_type", fmt.Sprintf("%T", err)).Warn("failed to read request body")
 	writeError(w, &manager.ErrBodyReadFailed)
 }
 
@@ -154,7 +154,7 @@ func invalidJSONError(err error) *manager.APIError {
 		errors.Is(err, errBodyNotObject):
 		return manager.ErrInvalidJSON.WithMessage(manager.ErrMsgInvalidJSON, err)
 	}
-	log.WithError(err).Warn("failed to decode request body")
+	log.WithField("error_type", fmt.Sprintf("%T", err)).Warn("failed to decode request body")
 	return &manager.ErrInvalidJSON
 }
 
@@ -1015,9 +1015,10 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 						}()
 					}
 					if err := toolruntime.Handle(tw, r, em, activeProfiles, body, modelName, routerOpts); err != nil {
-						log.WithError(err).WithFields(log.Fields{
-							"model": modelName,
-							"path":  r.URL.Path,
+						log.WithFields(log.Fields{
+							"error_type": toolruntime.ErrorType(err),
+							"model":      modelName,
+							"path":       r.URL.Path,
 						}).Error("tool runtime failed")
 						// Once SSE headers are on the wire the client already
 						// holds a 200; the failure was reported in-band and a

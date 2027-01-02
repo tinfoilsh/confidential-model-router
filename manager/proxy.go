@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	stdlog "log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -166,6 +167,25 @@ func httpFailureReason(statusCode int) string {
 	return fmt.Sprintf("http_%d", statusCode)
 }
 
+// ReverseProxy passes formatted strings to ErrorLog. Classify read errors
+// here while the original transport error is still available.
+type proxyResponseBody struct {
+	io.ReadCloser
+	model, host string
+}
+
+func (b *proxyResponseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && !errors.Is(err, context.Canceled) {
+		log.WithFields(log.Fields{
+			"model":   b.model,
+			"enclave": b.host,
+			"reason":  classifyProxyError(err),
+		}).Warn("proxy response read failed")
+	}
+	return n, err
+}
+
 // billingCloser wraps a response body and emits a zero-token billing event
 // on Close() if the usageHandler was never called. This ensures per-request
 // models (e.g. docling, whisper) that don't return usage fields still
@@ -262,6 +282,8 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 		Scheme: "https",
 		Host:   host,
 	})
+	// ReverseProxy's body-copy diagnostics interpolate the raw reader error.
+	proxy.ErrorLog = stdlog.New(io.Discard, "", 0)
 	// Set the outbound Host header to targetso downstream shims see the original host name.
 	defaultDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -294,7 +316,6 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 			"model":   modelName,
 			"enclave": host,
 			"reason":  reason,
-			"error":   err.Error(),
 		}).Error("proxy error")
 		// Client cancellations aren't backend faults — track in a dedicated
 		// counter, don't trip the breaker. A cancelled recovery probe must
@@ -310,7 +331,7 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 	}
 
 	// Add token extraction and billing via ModifyResponse
-	proxy.ModifyResponse = func(resp *http.Response) error {
+	prepareResponse := func(resp *http.Response) error {
 		if resp.StatusCode >= 500 {
 			recordFailure(httpFailureReason(resp.StatusCode))
 		} else {
@@ -476,7 +497,7 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 			limited := io.LimitReader(resp.Body, maxUsageMetricsBodyBytes+1)
 			bodyBytes, err := io.ReadAll(limited)
 			if err != nil {
-				log.WithError(err).Error("Failed to read response body for usage extraction")
+				log.WithField("reason", classifyProxyError(err)).Error("Failed to read response body for usage extraction")
 				return err
 			}
 			if int64(len(bodyBytes)) > maxUsageMetricsBodyBytes {
@@ -522,7 +543,7 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 		// (usage will be set as trailer via the wrapper)
 		newBody, _, err := tokencount.ExtractTokensFromResponseWithHandler(resp, modelName, usageHandler, clientRequestedUsage, streamWithoutUsageHandler)
 		if err != nil {
-			log.WithError(err).Error("Failed to extract tokens from response")
+			log.Error("Failed to extract tokens from response")
 			// Don't fail the request, just log the error
 			return nil
 		}
@@ -550,6 +571,15 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 		return nil
 	}
 
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if err := prepareResponse(resp); err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusSwitchingProtocols && resp.Body != nil && resp.Body != http.NoBody {
+			resp.Body = &proxyResponseBody{ReadCloser: resp.Body, model: modelName, host: host}
+		}
+		return nil
+	}
 	return proxy
 }
 
@@ -564,7 +594,8 @@ func normalizeUpstreamErrorResponse(resp *http.Response, modelName, host string)
 	var apiErr *APIError
 	switch {
 	case err != nil:
-		log.WithError(err).WithFields(log.Fields{
+		log.WithFields(log.Fields{
+			"reason":  classifyProxyError(err),
 			"model":   modelName,
 			"enclave": host,
 			"status":  resp.StatusCode,

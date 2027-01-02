@@ -211,7 +211,7 @@ func (s *chatStreamer) pumpUpstream(reader *sseReader) (chatIterationResult, err
 
 		var chunk map[string]any
 		if jsonErr := json.Unmarshal([]byte(frame.data), &chunk); jsonErr != nil {
-			return result, newUpstreamStreamError("upstream emitted malformed SSE JSON: " + jsonErr.Error())
+			return result, newUpstreamStreamError(malformedSSE)
 		}
 		// Standalone mid-stream error object (e.g. context-length
 		// exceeded): surface it as a terminating error.

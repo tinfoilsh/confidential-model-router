@@ -41,7 +41,7 @@ type upstreamError struct {
 }
 
 func (e *upstreamError) Error() string {
-	return fmt.Sprintf("upstream returned status %d: %s", e.statusCode, strings.TrimSpace(string(e.body)))
+	return fmt.Sprintf("upstream returned status %d", e.statusCode)
 }
 
 // StreamAbortedError reports a failure after the SSE response headers were
@@ -53,7 +53,7 @@ type StreamAbortedError struct {
 }
 
 func (e *StreamAbortedError) Error() string {
-	return "stream aborted after headers: " + e.Err.Error()
+	return fmt.Sprintf("stream aborted after headers: %T", e.Err)
 }
 
 func (e *StreamAbortedError) Unwrap() error {
