@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -204,7 +206,11 @@ func (s *StreamingTokenExtractor) processStream() {
 	defer func() {
 		if err := s.scanner.Err(); err != nil {
 			if cw, ok := s.writer.(interface{ CloseWithError(error) error }); ok {
-				log.WithField("model", s.model).
+				kind := fmt.Sprintf("%T", err)
+				if errors.Is(err, bufio.ErrTooLong) {
+					kind = "bufio.ErrTooLong"
+				}
+				log.WithField("model", s.model).WithField("error_type", kind).
 					Warn("upstream stream read failed; aborting client stream")
 				cw.CloseWithError(err)
 				return

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	log "github.com/sirupsen/logrus"
 )
 
 func TestStreamingTokenExtractor_ClientRequestedUsage(t *testing.T) {
@@ -593,6 +595,10 @@ func TestUpstreamReadErrorAbortsClientStream(t *testing.T) {
 }
 
 func TestOversizedSSELineAbortsClientStream(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.StandardLogger().Out
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
 	input := "data: {\"choices\":[{\"delta\":{\"content\":\"" + strings.Repeat("a", maxSSELineBytes+1) + "\"}}]}\n\n"
 	pr, pw := io.Pipe()
 	extractor := NewStreamingTokenExtractor(io.NopCloser(strings.NewReader(input)), pw, "test-model")
@@ -601,6 +607,9 @@ func TestOversizedSSELineAbortsClientStream(t *testing.T) {
 	_, err := io.ReadAll(pr)
 	if !errors.Is(err, bufio.ErrTooLong) {
 		t.Fatalf("ReadAll() error = %v, want bufio.ErrTooLong", err)
+	}
+	if !strings.Contains(logs.String(), "error_type=bufio.ErrTooLong") || strings.Contains(logs.String(), err.Error()) {
+		t.Fatalf("unexpected scanner log: %s", logs.String())
 	}
 }
 

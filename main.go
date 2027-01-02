@@ -1016,7 +1016,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					}
 					if err := toolruntime.Handle(tw, r, em, activeProfiles, body, modelName, routerOpts); err != nil {
 						log.WithFields(log.Fields{
-							"error_type": fmt.Sprintf("%T", err),
+							"error_type": toolruntime.ErrorType(err),
 							"model":      modelName,
 							"path":       r.URL.Path,
 						}).Error("tool runtime failed")

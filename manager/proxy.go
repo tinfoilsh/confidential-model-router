@@ -167,6 +167,25 @@ func httpFailureReason(statusCode int) string {
 	return fmt.Sprintf("http_%d", statusCode)
 }
 
+// ReverseProxy passes formatted strings to ErrorLog. Classify read errors
+// here while the original transport error is still available.
+type proxyResponseBody struct {
+	io.ReadCloser
+	model, host string
+}
+
+func (b *proxyResponseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && !errors.Is(err, context.Canceled) {
+		log.WithFields(log.Fields{
+			"model":   b.model,
+			"enclave": b.host,
+			"reason":  classifyProxyError(err),
+		}).Warn("proxy response read failed")
+	}
+	return n, err
+}
+
 // billingCloser wraps a response body and emits a zero-token billing event
 // on Close() if the usageHandler was never called. This ensures per-request
 // models (e.g. docling, whisper) that don't return usage fields still
@@ -312,7 +331,7 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 	}
 
 	// Add token extraction and billing via ModifyResponse
-	proxy.ModifyResponse = func(resp *http.Response) error {
+	prepareResponse := func(resp *http.Response) error {
 		if resp.StatusCode >= 500 {
 			recordFailure(httpFailureReason(resp.StatusCode))
 		} else {
@@ -552,6 +571,15 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 		return nil
 	}
 
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if err := prepareResponse(resp); err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusSwitchingProtocols && resp.Body != nil && resp.Body != http.NoBody {
+			resp.Body = &proxyResponseBody{ReadCloser: resp.Body, model: modelName, host: host}
+		}
+		return nil
+	}
 	return proxy
 }
 

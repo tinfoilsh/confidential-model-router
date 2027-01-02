@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -14,7 +16,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -62,6 +66,33 @@ func TestProxyLogsTheFailureClassWithoutTransportDetails(t *testing.T) {
 	proxy.ErrorHandler(httptest.NewRecorder(), req, err)
 	if !strings.Contains(logs.String(), "canceled") || strings.Contains(logs.String(), name) {
 		t.Fatalf("unexpected proxy log: %s", logs.String())
+	}
+}
+
+func TestProxyClassifiesInterruptedResponseWithoutLoggingContent(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.StandardLogger().Out
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	proxy := setupTestProxy(t, http.NotFoundHandler())
+	const prefix = "data: private-response\n\n"
+	reset := &net.OpError{Op: "read", Err: fmt.Errorf("private-connection: %w", syscall.ECONNRESET)}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Request:    httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil),
+		Body:       io.NopCloser(io.MultiReader(strings.NewReader(prefix), iotest.ErrReader(reset))),
+	}
+	if err := proxy.ModifyResponse(resp); err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if string(got) != prefix || !errors.Is(err, reset) {
+		t.Fatalf("stream returned %q, %v", got, err)
+	}
+	if !strings.Contains(logs.String(), "reason=connection_reset") || strings.Contains(logs.String(), "private-") {
+		t.Fatalf("unexpected stream log: %s", logs.String())
 	}
 }
 

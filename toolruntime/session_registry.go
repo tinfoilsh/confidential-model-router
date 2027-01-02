@@ -2,6 +2,7 @@ package toolruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -45,6 +46,23 @@ type sessionEntry struct {
 	tools   []*mcp.Tool
 }
 
+var (
+	errProfileDial = errors.New("profile dial failed")
+	errListTools   = errors.New("tool listing failed")
+)
+
+// ErrorType identifies the failed operation without including profile names or server messages.
+func ErrorType(err error) string {
+	switch {
+	case errors.Is(err, errProfileDial):
+		return "profile_dial"
+	case errors.Is(err, errListTools):
+		return "list_tools"
+	default:
+		return fmt.Sprintf("%T", err)
+	}
+}
+
 // buildSessionRegistry opens one MCP session per profile and returns a
 // sealed registry. On any error it closes every session it already
 // opened so callers never have to worry about partial leaks. The
@@ -74,13 +92,13 @@ func buildSessionRegistry(
 		session, err := dial(ctx, profile)
 		if err != nil {
 			r.CloseAll()
-			return nil, fmt.Errorf("profile %q: %w", profile.Name, err)
+			return nil, fmt.Errorf("%w: %w", errProfileDial, err)
 		}
 		toolsResult, err := session.ListTools(ctx, nil)
 		if err != nil {
 			session.Close()
 			r.CloseAll()
-			return nil, fmt.Errorf("profile %q list_tools: %w", profile.Name, err)
+			return nil, fmt.Errorf("%w: %w", errListTools, err)
 		}
 
 		tools := make([]*mcp.Tool, 0, len(toolsResult.Tools))

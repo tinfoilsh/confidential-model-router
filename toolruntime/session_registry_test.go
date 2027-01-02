@@ -213,6 +213,9 @@ func TestSessionRegistryDialFailureClosesPriorSessions(t *testing.T) {
 	if r != nil {
 		t.Errorf("expected nil registry on dial failure, got %+v", r)
 	}
+	if got := ErrorType(err); got != "profile_dial" {
+		t.Errorf("dial classification = %q", got)
+	}
 	// Positive signal that buildSessionRegistry closed the first
 	// session on its way out: an RPC over a live session succeeds,
 	// an RPC over a closed session fails. Double-close on its own
@@ -222,6 +225,10 @@ func TestSessionRegistryDialFailureClosesPriorSessions(t *testing.T) {
 	defer cancel()
 	if err := firstSession.Ping(pingCtx, nil); err == nil {
 		t.Errorf("firstSession.Ping succeeded after buildSessionRegistry cleanup; expected session to be closed")
+	}
+	_, err = buildSessionRegistry(t.Context(), profiles[:1], nil, dial)
+	if got := ErrorType(err); got != "list_tools" {
+		t.Errorf("listing tools over a closed session: classification = %q", got)
 	}
 }
 
