@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	stdlog "log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -262,6 +263,8 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 		Scheme: "https",
 		Host:   host,
 	})
+	// ReverseProxy's body-copy diagnostics interpolate the raw reader error.
+	proxy.ErrorLog = stdlog.New(io.Discard, "", 0)
 	// Set the outbound Host header to targetso downstream shims see the original host name.
 	defaultDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
@@ -294,7 +297,6 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 			"model":   modelName,
 			"enclave": host,
 			"reason":  reason,
-			"error":   err.Error(),
 		}).Error("proxy error")
 		// Client cancellations aren't backend faults — track in a dedicated
 		// counter, don't trip the breaker. A cancelled recovery probe must
@@ -476,7 +478,7 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 			limited := io.LimitReader(resp.Body, maxUsageMetricsBodyBytes+1)
 			bodyBytes, err := io.ReadAll(limited)
 			if err != nil {
-				log.WithError(err).Error("Failed to read response body for usage extraction")
+				log.WithField("reason", classifyProxyError(err)).Error("Failed to read response body for usage extraction")
 				return err
 			}
 			if int64(len(bodyBytes)) > maxUsageMetricsBodyBytes {
@@ -522,7 +524,7 @@ func newProxy(host, modelName string, client http.RoundTripper, billingCollector
 		// (usage will be set as trailer via the wrapper)
 		newBody, _, err := tokencount.ExtractTokensFromResponseWithHandler(resp, modelName, usageHandler, clientRequestedUsage, streamWithoutUsageHandler)
 		if err != nil {
-			log.WithError(err).Error("Failed to extract tokens from response")
+			log.Error("Failed to extract tokens from response")
 			// Don't fail the request, just log the error
 			return nil
 		}
@@ -564,7 +566,8 @@ func normalizeUpstreamErrorResponse(resp *http.Response, modelName, host string)
 	var apiErr *APIError
 	switch {
 	case err != nil:
-		log.WithError(err).WithFields(log.Fields{
+		log.WithFields(log.Fields{
+			"reason":  classifyProxyError(err),
 			"model":   modelName,
 			"enclave": host,
 			"status":  resp.StatusCode,

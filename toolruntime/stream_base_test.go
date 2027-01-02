@@ -1,12 +1,16 @@
 package toolruntime
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	log "github.com/sirupsen/logrus"
 
 	"github.com/tinfoilsh/confidential-model-router/manager"
 	"github.com/tinfoilsh/confidential-model-router/toolruntime/citations"
@@ -54,6 +58,25 @@ func TestUpstreamErrorPayloadHidesRawBodies(t *testing.T) {
 	})
 	if payload["message"] != manager.ErrMsgServerError || payload["code"] != manager.ErrCodeUpstreamError {
 		t.Fatalf("raw body leaked: %v", payload)
+	}
+}
+
+func TestStreamDiagnosticsOmitBackendAndTransportText(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.StandardLogger().Out
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	const private = "private-project-name"
+	backend := newUpstreamJSONError(map[string]any{"message": private, "type": manager.ErrTypeServer})
+	if strings.Contains(backend.Error(), private) || !strings.Contains(backend.Error(), "502") {
+		t.Errorf("backend diagnostic includes more than the status: %s", backend.Error())
+	}
+	if got := upstreamErrorPayload(backend)["message"]; got != private {
+		t.Fatalf("the client lost the backend error: %v", got)
+	}
+	payload := upstreamErrorPayload(errors.New(private))
+	if payload["message"] != manager.ErrMsgServerError || !strings.Contains(logs.String(), "stream terminated") || strings.Contains(logs.String(), private) {
+		t.Fatalf("unexpected transport error response or log: %v, %s", payload, logs.String())
 	}
 }
 

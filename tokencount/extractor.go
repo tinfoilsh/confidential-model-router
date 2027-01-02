@@ -204,7 +204,7 @@ func (s *StreamingTokenExtractor) processStream() {
 	defer func() {
 		if err := s.scanner.Err(); err != nil {
 			if cw, ok := s.writer.(interface{ CloseWithError(error) error }); ok {
-				log.WithError(err).WithField("model", s.model).
+				log.WithField("model", s.model).
 					Warn("upstream stream read failed; aborting client stream")
 				cw.CloseWithError(err)
 				return

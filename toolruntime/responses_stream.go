@@ -205,7 +205,7 @@ func (s *responsesStreamer) pumpUpstream(reader *sseReader, isFirst bool) (respo
 		}
 		var event map[string]any
 		if jsonErr := json.Unmarshal([]byte(frame.data), &event); jsonErr != nil {
-			return result, newUpstreamStreamError("upstream emitted malformed SSE JSON: " + jsonErr.Error())
+			return result, newUpstreamStreamError(malformedSSE)
 		}
 		eventType := stringValue(event["type"])
 		if eventType == "" {

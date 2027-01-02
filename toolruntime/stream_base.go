@@ -116,6 +116,8 @@ func newUpstreamJSONError(errObj map[string]any) *upstreamError {
 	}
 }
 
+const malformedSSE = "upstream emitted malformed SSE JSON"
+
 // newUpstreamStreamError reports a protocol-level stream failure (malformed
 // JSON, missing terminal marker). The detail is logged for operators; the
 // client sees the generic upstream error since the failure is not theirs
@@ -196,7 +198,7 @@ func upstreamErrorPayload(err error) map[string]any {
 			}).Warn("upstream error body is not an OpenAI error object")
 		}
 	} else {
-		log.WithError(err).Warn("stream terminated by non-upstream error")
+		log.WithField("error_type", fmt.Sprintf("%T", err)).Warn("stream terminated by non-upstream error")
 		apiErr = &manager.ErrUpstream
 	}
 	return apiErr.Envelope().Error.Map()
